@@ -8,6 +8,21 @@ export const isLive = (t) => t.tf !== "15m" && t.passed >= 6;
 const DAY = 864e5, MAX_AGE = { "1h": 7 * DAY, "4h": 14 * DAY, "1d": 30 * DAY };
 export const tradeKey = (t) => `o:${t.sym}:${t.tf}:${t.t0}`;
 
+export function normalizeTradeNumbers(trade) {
+  const out = { ...trade };
+  for (const key of ["entry", "sl", "tp", "rr", "riskPct", "t0", "cursor", "stage", "passed", "r"]) {
+    if (out[key] == null) continue;
+    const value = typeof out[key] === "string" && out[key].trim() === "" ? NaN : Number(out[key]);
+    if (!Number.isFinite(value)) throw new Error(`Invalid numeric trade field: ${key}`);
+    out[key] = value;
+  }
+  if (Array.isArray(out.tps)) {
+    out.tps = out.tps.map((item) => typeof item === "string" && item.trim() === "" ? NaN : Number(item));
+    if (!out.tps.every(Number.isFinite)) throw new Error("Invalid numeric trade field: tps");
+  }
+  return out;
+}
+
 // Stop level for each stage: 0 = original SL, 1 = breakeven after TP1, 2 = TP1 after TP2.
 export const slAt = (t) => [t.sl, t.entry, t.tps[0]][t.stage];
 const rOf = (t, price) => ((price - t.entry) * (t.side === "LONG" ? 1 : -1)) / Math.abs(t.entry - t.sl);
@@ -64,8 +79,8 @@ export async function loadOpen(env) {
   const keys = await openKeys(env, "o:index", "o:");
   const out = [];
   for (const key of keys) {
-    const trade = await env.TRADES.get(key, "json");
-    if (trade) out.push([key, trade]);
+    const stored = await env.TRADES.get(key, "json");
+    if (stored) out.push([key, normalizeTradeNumbers(stored)]);
     else await removeOpenKey(env, "o:index", "o:", key);
   }
   return out;
@@ -101,8 +116,10 @@ export async function track(env, notify, maxCalls = 36) {
   const ordered = keys.slice(start).concat(keys.slice(0, start));
   for (const key of ordered) {
     if (calls + 2 > maxCalls) break;
-    const t = await env.TRADES.get(key, "json"); calls++;
-    if (!t) { await removeOpenKey(env, "o:index", "o:", key); calls += 2; continue; }
+    const stored = await env.TRADES.get(key, "json"); calls++;
+    if (!stored) { await removeOpenKey(env, "o:index", "o:", key); calls += 2; continue; }
+    let t;
+    try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${key}: ${e.message}`); continue; }
     if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; continue; }
     if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { t.closed = true; t.outcome = "EXPIRED"; t.r = null; await recordClosed(env, t); await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 5; done.push(key + " expired"); continue; }
     if (t.pending?.length) { // alerts that failed to send earlier: retry text-only

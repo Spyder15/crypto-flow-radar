@@ -5,6 +5,7 @@ import { renderChart } from "./chart.js";
 import { spyderSignal, evaluate } from "./spyder-strategy.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 import { queueEntry } from "./entry-monitor.js";
+import { normalizeTradeNumbers } from "./track.js";
 
 const HOUR = 36e5, RR = 1;
 export const SPYDER_MAX_DAY = 8, SPYDER_MAX_OPEN = 12;
@@ -54,8 +55,10 @@ export async function spyderTrack(env, send, maxCalls = 20) {
   const keys = await openKeys(env, "sp:o:index", "sp:o:"), start = keys.length ? Math.floor(now / 60e3) % keys.length : 0;
   for (const name of keys.slice(start).concat(keys.slice(0, start))) {
     if (calls + 2 > maxCalls) break;
-    const t = await env.TRADES.get(name, "json"); calls++;
-    if (!t) { await removeOpenKey(env, "sp:o:index", "sp:o:", name); continue; }
+    const stored = await env.TRADES.get(name, "json"); calls++;
+    if (!stored) { await removeOpenKey(env, "sp:o:index", "sp:o:", name); continue; }
+    let t;
+    try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${name}: ${e.message}`); continue; }
     if (now - t.t0 > 7 * 864e5) { await record(env, { ...t, outcome: "EXPIRED", r: null }); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 3; continue; }
     let cs; try { calls++; cs = await klines1m(t.sym, Math.max(t.t0, (t.cursor || 0) + 1, now - 10 * 60e3)); } catch (e) { errors.push(e.message); continue; }
     cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 60e3 <= now);
