@@ -10,7 +10,7 @@ Ye guide naye developer ke liye hai. Isse repo samajh kar chalana, deploy karna 
 ## 1. Ye project kya karta hai
 
 - **Telegram bot**: Bybit ke top 125 USDT perpetual coins ko 1H, 4H aur 1D timeframe par scan karta hai. Signal ke liye `MIN_CONF` confirmations pass hone ke baad pehle entry queue hoti hai; price ko one-minute candle mein entry touch karna hota hai. Tab chart ke saath Entry, SL aur TP1/2/3 alert bhejta hai.
-- **Trade tracking**: open signals ko closed one-minute candles se check karta hai aur TP/SL events par Telegram update bhejta hai.
+- **Trade tracking**: Bybit USDT markets ko closed one-minute candles se aur purane Hyperliquid trades ko unke original market se check karta hai; TP/SL events par Telegram update bhejta hai.
 - **Radar**: whale wallets (Hyperliquid), funding aur volume bursts se "trade ideas" banata hai.
 - **Website**: dashboard, live results, radar page (static site).
 - **Reports**: daily aur weekly summary.
@@ -30,7 +30,7 @@ Saath mein ye services use hoti hain:
 - **Telegram Bot API**: messages aur photos bhejne ke liye.
 - **Cloudflare KV (`TRADES`)**: saari state yahin save hoti hai.
 - **QuickChart**: chart image banane ke liye (sirf public candles aur price levels jaate hain).
-- **Hyperliquid public API aur leaderboard**: whale-wallet monitoring ke liye; trade execution nahi hota.
+- **Hyperliquid public API aur leaderboard**: whale-wallet monitoring aur legacy Hyperliquid trades ke candles ke liye; trade execution nahi hota.
 
 ## 3. Folder structure
 
@@ -41,7 +41,7 @@ bot/
   signals.js          Signal logic: swings, CHoCH/BOS, FVG, 8 confirmations, TP/SL levels
   entry-monitor.js    Entry queue: one-minute candles se entry touch aur stale/exit checks
   entry-monitor.test.js  Focused entry-monitor tests
-  data.js             Bybit API wrapper (6 hosts fallback)
+  data.js             Bybit API wrapper + legacy Hyperliquid candle source
   chart.js            QuickChart image builder
   track.js            Open trades tracking, TP/SL events, watchdog, daily/weekly report
   radar.js            Hourly radar: funding extremes + volume bursts -> ideas
@@ -72,7 +72,9 @@ Levels: SL structure se, TP1 = 1R, TP2 aur TP3 uske multiples (`RR = 2.5` ke aas
 
 - Har minute pending entries aur open trade tracking check hote hain. Pending-entry queue bounded hai; monitor ek run mein budget ke hisaab se candidates process karta hai.
 - Entry ek closed one-minute candle ke high/low se confirm hoti hai. Agar entry aur TP/SL ek hi candle mein touch hon, ya TP/SL entry se pehle/notification se pehle hit ho, alert suppress hota hai.
-- Monitor Bybit ke latest one-minute candles dekhta hai. Isliye alert candle close hone ke baad aa sakta hai; ye tick-level execution/guarantee nahi hai.
+- USDT suffix wale symbols Bybit se track hote hain. Bare ya venue-prefixed legacy symbols, jaise `SKY` aur `xyz:TSM`, apne original Hyperliquid market se track hote hain; unhe Bybit USDT ticker mein convert nahi karte.
+- Legacy open trade pehli baar track hote waqt trade start se original timeframe candles replay karta hai. Purane events ke liye late Telegram alerts suppress hote hain, aur reconstructed result candle-close time ke saath save hota hai. Agar source history entry tak na pahunche, tracker stale alert bhejne ke bajay health error report karta hai.
+- Naye Bybit trades latest closed one-minute candles dekhte hain. Isliye alert candle close hone ke baad aa sakta hai; ye tick-level execution/guarantee nahi hai.
 - Stages: 0 = original SL, 1 = TP1 hit (SL = entry), 2 = TP2 hit (SL = TP1), 3 = TP3 (trade complete).
 - Agar ek candle stop aur target dono touch kare, toh **stop pehle** gina jaata hai (conservative).
 - Outcomes: `SL` (-1R), `BE` (0R), `TP1STOP` (+1R), `TP3`. Purane trades `EXPIRED` hote hain (1H 7 din, 4H 14 din, 1D 30 din).
@@ -183,7 +185,7 @@ Common problems:
 - Telegram alerts ab entry touch hone ke baad hi bhejte hain. Pending signal par one-minute candles se pre-entry TP/SL, same-candle ambiguity, stale touch aur FVG invalidation check hota hai.
 - TP/SL tracking ko one-minute candles par laya aur monitor ko free Worker subrequest budget ke andar rakhne ke liye open trades rotate kiye.
 - Minute cron (`* * * * *`) entry monitor/tracker ke liye add kiya; whale, ideas, radar aur watchdog ko unke kam-frequent schedule par rakha.
-- Purane venue-prefixed/bare symbols ko Bybit linear USDT tickers mein normalize kiya; invalid-symbol response par doosre API mirrors retry nahi hote. Legacy KV trade ke numeric-string fields bhi tracker load par numbers bante hain.
+- Bybit symbols ke liye invalid-symbol response par doosre API mirrors retry nahi hote; legacy KV trade ke numeric-string fields tracker load par numbers bante hain. Legacy Hyperliquid symbols ko unke original market par route karke historical outcomes replay hote hain, taaki galat Bybit price se late TP/SL alerts na jaayen.
 
 ## 14. Backtest (`node bot/backtest.mjs 4h 40 3000`)
 

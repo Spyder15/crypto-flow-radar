@@ -1,16 +1,17 @@
 // Trade tracking: KV holds open trades; the minute cron walks closed one-minute candles and posts TP/SL updates.
 import { fmt } from "./chart.js";
-import { klines1m } from "./data.js";
+import { isBybitSymbol, klines, klines1m } from "./data.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 
 // 15m and sub-6/8 signals only came from manual format tests; keep them out of the stats
 export const isLive = (t) => t.tf !== "15m" && t.passed >= 6;
 const DAY = 864e5, MAX_AGE = { "1h": 7 * DAY, "4h": 14 * DAY, "1d": 30 * DAY };
+const TF_MS = { "1h": 3600e3, "4h": 4 * 3600e3, "1d": DAY };
 export const tradeKey = (t) => `o:${t.sym}:${t.tf}:${t.t0}`;
 
 export function normalizeTradeNumbers(trade) {
   const out = { ...trade };
-  for (const key of ["entry", "sl", "tp", "rr", "riskPct", "t0", "cursor", "stage", "passed", "r"]) {
+  for (const key of ["entry", "sl", "tp", "rr", "riskPct", "t0", "cursor", "stage", "passed", "r", "closedAt"]) {
     if (out[key] == null) continue;
     const value = typeof out[key] === "string" && out[key].trim() === "" ? NaN : Number(out[key]);
     if (!Number.isFinite(value)) throw new Error(`Invalid numeric trade field: ${key}`);
@@ -28,7 +29,7 @@ export const slAt = (t) => [t.sl, t.entry, t.tps[0]][t.stage];
 const rOf = (t, price) => ((price - t.entry) * (t.side === "LONG" ? 1 : -1)) / Math.abs(t.entry - t.sl);
 
 // Walks closed candles in order. A candle touching both stop and target counts the stop first (conservative).
-export function evaluate(t, candles) {
+export function evaluate(t, candles, candleMs = 60e3) {
   const L = t.side === "LONG", events = []; t.hits = t.hits || [];
   for (const c of candles) {
     if (t.closed) break;
@@ -36,12 +37,12 @@ export function evaluate(t, candles) {
     const stop = slAt(t);
     if (L ? c.l <= stop : c.h >= stop) {
       const type = t.stage === 0 ? "SL" : t.stage === 1 ? "BE" : "TP1STOP";
-      t.closed = true; t.outcome = type; t.r = rOf(t, stop); events.push({ type, t: c.t, price: stop }); t.hits.push(events[events.length - 1]); break;
+      t.closed = true; t.outcome = type; t.r = rOf(t, stop); t.closedAt = c.t + candleMs; events.push({ type, t: c.t, price: stop }); t.hits.push(events[events.length - 1]); break;
     }
     while (t.stage < 3 && (L ? c.h >= t.tps[t.stage] : c.l <= t.tps[t.stage])) {
       const price = t.tps[t.stage]; t.stage++;
       events.push({ type: "TP" + t.stage, t: c.t, price }); t.hits.push(events[events.length - 1]);
-      if (t.stage === 3) { t.closed = true; t.outcome = "TP3"; t.r = rOf(t, price); break; }
+      if (t.stage === 3) { t.closed = true; t.outcome = "TP3"; t.r = rOf(t, price); t.closedAt = c.t + candleMs; break; }
     }
   }
   return events;
@@ -88,7 +89,7 @@ export async function loadOpen(env) {
 
 export async function recordClosed(env, t) {
   const list = (await env.TRADES.get("closed", "json")) || [];
-  list.push({ sym: t.sym, side: t.side, tf: t.tf, kind: t.kind, outcome: t.outcome, r: t.r ?? null, opened: t.t0, closed: Date.now(), passed: t.passed, msg: t.msg });
+  list.push({ sym: t.sym, side: t.side, tf: t.tf, kind: t.kind, outcome: t.outcome, r: t.r ?? null, opened: t.t0, closed: t.closedAt || Date.now(), passed: t.passed, msg: t.msg });
   await env.TRADES.put("closed", JSON.stringify(list.slice(-300)));
 }
 
@@ -122,6 +123,44 @@ export async function track(env, notify, maxCalls = 36) {
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${key}: ${e.message}`); continue; }
     if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; continue; }
     if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { t.closed = true; t.outcome = "EXPIRED"; t.r = null; await recordClosed(env, t); await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 5; done.push(key + " expired"); continue; }
+    if (!isBybitSymbol(t.sym) && !t.sourceReconciled) {
+      if (t.sourceReconcileFailed) { errors.push(`${key}: original-market history is unavailable; stale alerts suppressed`); continue; }
+      const candleMs = TF_MS[t.tf];
+      if (!candleMs) { errors.push(`${key}: unsupported historical timeframe ${t.tf}`); continue; }
+      let raw;
+      try { calls++; raw = await klines(t.sym, t.tf, t.t0); }
+      catch (e) { errors.push(`${key}: historical reconcile: ${e.message}`); continue; }
+      const all = raw.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] }));
+      const expectedStart = Math.floor(t.t0 / candleMs) * candleMs;
+      if (!all.length || all[0].t > expectedStart) {
+        t.sourceReconcileFailed = true;
+        await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++;
+        errors.push(`${key}: original-market history does not cover entry; stale alerts suppressed`);
+        continue;
+      }
+      t.stage = 0; t.hits = []; t.cursor = 0; t.closed = false;
+      delete t.outcome; delete t.r; delete t.closedAt; delete t.pending;
+      const candles = all.filter((c) => c.t >= t.t0 && c.t + candleMs <= now);
+      const events = evaluate(t, candles, candleMs);
+      t.sourceReconciled = true;
+      for (const [i, ev] of events.entries()) {
+        if (now - (ev.t + candleMs) > 5 * 60e3) {
+          console.log("suppressed stale historical trade alert", t.sym, ev.type, new Date(ev.t + candleMs).toISOString());
+          continue;
+        }
+        try { calls += 2; t.msg = (await notify(t, ev, trackInfo(t, events, i))) || t.msg; }
+        catch (e) { errors.push("notify " + e.message); (t.pending = t.pending || []).push(ev); }
+      }
+      if (t.closed) {
+        await recordClosed(env, t); calls += 2;
+        if (t.pending?.length) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; }
+        else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; }
+      } else {
+        t.cursor = candles.length ? candles[candles.length - 1].t : t.cursor;
+        await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++;
+      }
+      continue;
+    }
     if (t.pending?.length) { // alerts that failed to send earlier: retry text-only
       const left = [];
       for (const ev of t.pending) { try { calls++; t.msg = (await notify(t, ev, null)) || t.msg; } catch (e) { errors.push("retry " + e.message); left.push(ev); } }

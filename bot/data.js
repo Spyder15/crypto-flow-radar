@@ -2,10 +2,21 @@
 const HOSTS = ["https://api.bybit.com", "https://api.bytick.com", "https://api.bybitglobal.com", "https://api.bybit.nl", "https://api.bybit.kz", "https://api.byhkbit.com"];
 const IV = { "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
 const OI_IV = { "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1d" };
+const TF_MS = { "15m": 15 * 60e3, "1h": 60 * 60e3, "4h": 4 * 60 * 60e3, "1d": 24 * 60 * 60e3 };
 
+export const isBybitSymbol = (symbol) => /USDT$/i.test(symbol);
 export function bybitSymbol(symbol) {
   const base = symbol.replace(/^(?:xyz|para):/i, "").toUpperCase();
   return base.endsWith("USDT") ? base : `${base}USDT`;
+}
+
+async function hyperliquidKlines(symbol, interval, start, end = Date.now()) {
+  const body = JSON.stringify({ type: "candleSnapshot", req: { coin: symbol, interval, startTime: start, endTime: end } });
+  const r = await fetch("https://api.hyperliquid.xyz/info", { method: "POST", headers: { "content-type": "application/json" }, body });
+  if (!r.ok) throw new Error(`Hyperliquid ${symbol} ${interval} candles -> HTTP ${r.status}`);
+  const rows = await r.json();
+  if (!Array.isArray(rows)) throw new Error(`Hyperliquid ${symbol} ${interval} candles returned invalid data`);
+  return rows.map((x) => ({ t: +x.t, o: +x.o, h: +x.h, l: +x.l, c: +x.c, v: +x.v }));
 }
 
 async function get(path) {
@@ -33,7 +44,11 @@ export async function tickers() {
 }
 
 // Same row layout as Binance klines (oldest first, last = forming candle).
-export async function klines(symbol, tf) {
+export async function klines(symbol, tf, start) {
+  if (!isBybitSymbol(symbol)) {
+    const candles = await hyperliquidKlines(symbol, tf, start ?? Date.now() - (TF_MS[tf] || 60 * 60e3) * 400);
+    return candles.map((x) => [x.t, String(x.o), String(x.h), String(x.l), String(x.c), String(x.v), 0, String(x.v * x.c)]);
+  }
   const res = await get(`/v5/market/kline?category=linear&symbol=${bybitSymbol(symbol)}&interval=${IV[tf]}&limit=${tf === "15m" ? 1000 : 400}`);
   return res.list.slice().reverse().map((x) => [+x[0], x[1], x[2], x[3], x[4], x[5], 0, x[6]]);
 }
@@ -46,11 +61,13 @@ export async function openInterest(symbol, tf) {
 
 // 15m candles since `start` (ms), oldest first, for TP/SL tracking. Includes the forming candle; caller filters.
 export async function klines15(symbol, start) {
+  if (!isBybitSymbol(symbol)) return hyperliquidKlines(symbol, "15m", start);
   const res = await get(`/v5/market/kline?category=linear&symbol=${bybitSymbol(symbol)}&interval=15&start=${start}&limit=1000`);
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
 }
 
 export async function klines1m(symbol, start) {
+  if (!isBybitSymbol(symbol)) return hyperliquidKlines(symbol, "1m", start);
   const res = await get(`/v5/market/kline?category=linear&symbol=${bybitSymbol(symbol)}&interval=1&start=${start}&limit=1000`);
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
 }
