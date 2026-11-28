@@ -165,7 +165,10 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
 
 async function notifyUpdate(env, t, ev, info) {
   let chart = null;
-  try { if (!info) throw new Error("no chart info"); const k = await klines(t.sym, t.tf); const r = buildRow(t.sym, k, null); if (r) chart = await renderChart(r, { ...t, track: info }); } catch (e) { console.log("chart failed", e.message); }
+  if (info) {
+    try { const k = await klines(t.sym, t.tf); const r = buildRow(t.sym, k, null); if (r) chart = await renderChart(r, { ...t, track: info }); }
+    catch (e) { console.log("chart failed", e.message); }
+  }
   return tg(env, eventText(t, ev), chart, t.msg);
 }
 
