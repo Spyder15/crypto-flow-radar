@@ -183,6 +183,7 @@ Common problems:
 - Telegram alerts ab entry touch hone ke baad hi bhejte hain. Pending signal par one-minute candles se pre-entry TP/SL, same-candle ambiguity, stale touch aur FVG invalidation check hota hai.
 - TP/SL tracking ko one-minute candles par laya aur monitor ko free Worker subrequest budget ke andar rakhne ke liye open trades rotate kiye.
 - Minute cron (`* * * * *`) entry monitor/tracker ke liye add kiya; whale, ideas, radar aur watchdog ko unke kam-frequent schedule par rakha.
+- Purane venue-prefixed/bare symbols ko Bybit linear USDT tickers mein normalize kiya; invalid-symbol response par doosre API mirrors retry nahi hote.
 
 ## 14. Backtest (`node bot/backtest.mjs 4h 40 3000`)
 
