@@ -1,6 +1,6 @@
-// Trade tracking: KV holds open trades; a 15m cron walks candles and posts TP/SL updates; weekly report from closed trades.
+// Trade tracking: KV holds open trades; the minute cron walks closed one-minute candles and posts TP/SL updates.
 import { fmt } from "./chart.js";
-import { klines15 } from "./data.js";
+import { klines1m } from "./data.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 
 // 15m and sub-6/8 signals only came from manual format tests; keep them out of the stats
@@ -12,7 +12,7 @@ export const tradeKey = (t) => `o:${t.sym}:${t.tf}:${t.t0}`;
 export const slAt = (t) => [t.sl, t.entry, t.tps[0]][t.stage];
 const rOf = (t, price) => ((price - t.entry) * (t.side === "LONG" ? 1 : -1)) / Math.abs(t.entry - t.sl);
 
-// Walks closed 15m candles in order. A candle touching both stop and target counts the stop first (conservative).
+// Walks closed candles in order. A candle touching both stop and target counts the stop first (conservative).
 export function evaluate(t, candles) {
   const L = t.side === "LONG", events = []; t.hits = t.hits || [];
   for (const c of candles) {
@@ -94,27 +94,32 @@ export async function weekly(env, days = 7, now = Date.now()) {
   ].join("\n");
 }
 
-// Cron entry: checks every open trade against new 15m candles. `notify(t, ev, info)` posts each update.
-export async function track(env, notify) {
-  const now = Date.now(), done = [], errors = []; let calls = 0;
-  for (const [key, t] of await loadOpen(env)) {
-    if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); continue; }
-    if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { t.closed = true; t.outcome = "EXPIRED"; t.r = null; await recordClosed(env, t); await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); done.push(key + " expired"); continue; }
-    if (calls > 36) break; // free plan: 50 subrequests per run
+// Cron entry: checks a rotating subset of open trades against new one-minute candles.
+export async function track(env, notify, maxCalls = 36) {
+  const now = Date.now(), done = [], errors = []; let calls = 1;
+  const keys = await openKeys(env, "o:index", "o:"), start = keys.length ? Math.floor(now / 60e3) % keys.length : 0;
+  const ordered = keys.slice(start).concat(keys.slice(0, start));
+  for (const key of ordered) {
+    if (calls + 2 > maxCalls) break;
+    const t = await env.TRADES.get(key, "json"); calls++;
+    if (!t) { await removeOpenKey(env, "o:index", "o:", key); calls += 2; continue; }
+    if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; continue; }
+    if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { t.closed = true; t.outcome = "EXPIRED"; t.r = null; await recordClosed(env, t); await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 5; done.push(key + " expired"); continue; }
     if (t.pending?.length) { // alerts that failed to send earlier: retry text-only
       const left = [];
       for (const ev of t.pending) { try { calls++; t.msg = (await notify(t, ev, null)) || t.msg; } catch (e) { errors.push("retry " + e.message); left.push(ev); } }
       t.pending = left.length ? left : undefined;
       if (t.closed) {
-        if (t.pending) await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 });
-        else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); }
+        if (t.pending) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; }
+        else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; }
         continue;
       }
       await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 });
+      calls++;
     }
-    calls += 2; let cs; // candles + chart data
-    try { cs = await klines15(t.sym, Math.max(t.t0, (t.cursor || 0) + 1)); } catch (e) { errors.push(e.message); continue; }
-    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 15 * 60e3 <= now);
+    calls++; let cs;
+    try { cs = await klines1m(t.sym, Math.max(t.t0, (t.cursor || 0) + 1, now - 10 * 60e3)); } catch (e) { errors.push(e.message); continue; }
+    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 60e3 <= now);
     if (!cs.length) continue;
     const was = t.cursor || 0, events = evaluate(t, cs);
     for (const [i, ev] of events.entries()) {
@@ -122,18 +127,20 @@ export async function track(env, notify) {
     }
     if (t.closed) {
       await recordClosed(env, t);
-      if (t.pending?.length) await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 });
-      else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); }
-    } else if (events.length || t.cursor - was >= 6 * 36e5) await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); // evaluate is idempotent: only persist on events or every ~6h (KV writes)
+      calls += 2;
+      if (t.pending?.length) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; }
+      else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; }
+    } else if (events.length || t.cursor - was >= 6 * 36e5) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; } // evaluate is idempotent: only persist on events or every ~6h (KV writes)
     if (events.length) done.push(`${t.sym} ${events.map((e) => e.type).join(",")}`);
   }
   // KV free tier: ~1000 writes/day. Healthy runs refresh the heartbeat at most every 25 min (watchdog threshold is 45).
-  const prevOk = +(await env.TRADES.get("health:track:ok")) || 0;
+  calls++; const prevOk = +(await env.TRADES.get("health:track:ok")) || 0;
   if (errors.length || now - prevOk > 25 * 60e3) {
     await env.TRADES.put("health:track", JSON.stringify({ at: now, ok: !errors.length, errors: errors.slice(0, 3) }), { expirationTtl: 2 * 86400 });
-    if (!errors.length) await env.TRADES.put("health:track:ok", String(now), { expirationTtl: 2 * 86400 });
+    calls++;
+    if (!errors.length) { await env.TRADES.put("health:track:ok", String(now), { expirationTtl: 2 * 86400 }); calls++; }
   }
-  return { open: done, errors: errors.slice(0, 5) };
+  return { open: done, errors: errors.slice(0, 5), calls };
 }
 
 // Self-check (cron): warns on Telegram if tracking has been failing for 45+ min or alerts sit undelivered. One warning per 3 hours.

@@ -4,9 +4,10 @@ import { whaleWatch } from "./whalewatch.js";
 import { ideaTrack, ideaStats } from "./ideas.js";
 import { TF_MS, CHECKS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
 import { renderChart, fmt } from "./chart.js";
-import { spyderCheck, spyderTrack, spyderStats, spyderSample } from "./spyder.js";
+import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
 import { tickers, klines, openInterest } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
+import { monitorEntries, queueEntry } from "./entry-monitor.js";
 
 // Per-timeframe strategies, picked from the backtest (bot/README.md).
 const STRAT = { "1h": {}, "4h": { fib: { minLeg: 4 } }, "1d": {} };
@@ -21,7 +22,7 @@ function caption(s, env = {}) {
   return [
     `${L ? "🟢" : "🔴"} <b>${L ? "LONG" : "SHORT"} · #${esc(base)}</b>  <i>${s.tf.toUpperCase()} · ${esc(s.kind)}${s.kind === "EMA RETEST" ? " " + s.lvl : ""}</i>`,
     "━━━━━━━━━━━━━━",
-    `📍 <b>Entry</b>   <code>${fmt(s.entry)}</code>`,
+    `📍 <b>${s.entryTouched ? "Entry touched" : "Entry"}</b>   <code>${fmt(s.entry)}</code>`,
     `🛑 <b>Stop</b>    <code>${fmt(s.sl)}</code>  (${s.riskPct.toFixed(1)}%)`,
     `🎯 <b>TP1</b>     <code>${fmt(s.tps[0])}</code>  (1R)`,
     `🎯 <b>TP2</b>     <code>${fmt(s.tps[1])}</code>`,
@@ -66,6 +67,44 @@ async function tg(env, text, chart, replyTo) {
 }
 const send = (env, s, chart) => tg(env, caption(s, env), chart);
 
+async function activatePendingEntry(env, candidate, candle) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (candidate.strategy === "spyder") {
+    const count = +(await env.TRADES.get("sp:d:" + day)) || 0;
+    if (count >= SPYDER_MAX_DAY) return false;
+    const keys = await openKeys(env, "sp:o:index", "sp:o:");
+    if (keys.length >= SPYDER_MAX_OPEN || keys.some((key) => key.startsWith(`sp:o:${candidate.sym}:`))) return false;
+    const trade = await notifySpyderEntry(candidate, candle, (text, reply, chart) => tg(env, text, chart, reply));
+    const key = `sp:o:${trade.sym}:${trade.t0}`;
+    await env.TRADES.put("sp:d:" + day, String(count + 1), { expirationTtl: 2 * 86400 });
+    await env.TRADES.put(key, JSON.stringify(trade), { expirationTtl: 20 * 86400 });
+    await addOpenKey(env, "sp:o:index", "sp:o:", key);
+    return true;
+  }
+
+  const count = +(await env.TRADES.get("d:" + day)) || 0;
+  if (count >= (+env.MAX_DAY || 12)) return false;
+  const keys = await openKeys(env, "o:index", "o:");
+  if (keys.some((key) => key.startsWith(`o:${candidate.sym}:`))) return false;
+  const signal = { ...candidate, entryTouched: true };
+  let chart = null;
+  try {
+    const row = buildRow(candidate.sym, await klines(candidate.sym, candidate.tf), null);
+    if (row) chart = await renderChart(row, signal);
+  } catch (e) { console.log("chart failed", e.message); }
+  const msg = await send(env, signal, chart);
+  const trade = {
+    sym: signal.sym, side: signal.side, tf: signal.tf, kind: signal.kind, lvl: signal.lvl,
+    entry: signal.entry, sl: signal.sl, tps: signal.tps, riskPct: signal.riskPct,
+    passed: signal.passed, t0: candle.t, stage: 0, cursor: candle.t, msg,
+  };
+  const key = `o:${signal.sym}:${signal.tf}:${candle.t}`;
+  await env.TRADES.put("d:" + day, String(count + 1), { expirationTtl: 2 * 86400 });
+  await env.TRADES.put(key, JSON.stringify(trade), { expirationTtl: 33 * 86400 });
+  await addOpenKey(env, "o:index", "o:", key);
+  return true;
+}
+
 export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, test = false } = {}) {
   const tf = tfArg || env.TF || "1h", ms = TF_MS[tf], size = +env.BATCH || 25, min = minConf || (test ? 4 : +env.MIN_CONF || 7);
   const sinceClose = Date.now() % ms; // time since the last candle closed
@@ -75,15 +114,14 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
   const tk = await tickers(), fund = {}; tk.forEach((t) => { fund[t.symbol] = t.fund; });
   const list = wanted.length ? wanted.map((symbol) => ({ symbol })).slice(batch * size, (batch + 1) * size) : tk.filter((t) => !SKIP.test(t.symbol.replace(/USDT$/, "")) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(batch * size, (batch + 1) * size);
   if (batch === 4) (env.INCLUDE || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean).forEach((symbol) => list.push({ symbol })); // extra symbols ride in the last batch
-  const day = new Date().toISOString().slice(0, 10), maxDay = +env.MAX_DAY || 12;
   const sent = [], errors = []; let calls = 1; // free plan: max 50 subrequests per run
   for (const t of list) {
     let k; calls++; try { k = await klines(t.symbol, tf); } catch (e) { errors.push(e.message); continue; }
     const r = buildRow(t.symbol, k, fund[t.symbol] ?? null); if (!r) continue;
-    if (tf === "1h" && !test && env.TRADES && calls + 14 <= 48) { try { calls += await spyderCheck(env, t.symbol, r.d, (text, reply, chart) => tg(env, text, chart, reply)); } catch (e) { errors.push("spyder " + e.message); } } // experimental Spyder strategy on the same 1H candles
+    if (tf === "1h" && !test && env.TRADES && calls + 14 <= 48) { try { calls += await spyderCheck(env, t.symbol, r.d); } catch (e) { errors.push("spyder " + e.message); } } // experimental Spyder strategy on the same 1H candles
     if (env.ONLY_SPYDER === "1") continue; // this deployment runs only the Spyder strategy
     let oi;
-    for (const s of findSignals(r, tf, STRAT[tf] || {})) {
+    for (const s of findSignals(r, tf, { ...(STRAT[tf] || {}), waitForFvg: true })) {
       let ck = confirmations(r, s.side, tf, 0), passed = Object.values(ck).filter(Boolean).length;
       if (passed + 1 < min) continue; // even with the OI check it cannot reach the minimum
       if (calls + 4 > 48) { errors.push("subrequest budget reached"); break; }
@@ -91,25 +129,34 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
       ck = confirmations(r, s.side, tf, trendScore(r, s.side, oi)); passed = Object.values(ck).filter(Boolean).length;
       if (passed < min) continue;
       Object.assign(s, { ck, passed });
-      const t0 = r.d[r.d.length - 1].t + ms, seen = `s:${s.sym}:${tf}:${t0}`;
+      const t0 = s.setupT0 ?? s.closeT, seen = `s:${s.sym}:${tf}:${s.kind}:${t0}`;
       if (test && sent.length >= 2) break; // test mode: at most 2 samples
       if (env.TRADES && !test && (await env.TRADES.get(seen))) continue; // already posted for this candle
       if (env.TRADES && !test) {
         if ((await openKeys(env, "o:index", "o:")).some((key) => key.startsWith(`o:${s.sym}:`))) { errors.push(s.sym + " skipped: trade already open"); continue; }
-        if ((+(await env.TRADES.get("d:" + day)) || 0) >= maxDay) { errors.push("daily signal cap reached"); break; }
       }
-      calls += 2; let chart = null; try { chart = await renderChart(r, s); } catch (e) { console.log("chart failed", e.message); }
-      let msg; // a failed send must not abort the batch; the signal is retried by the next run of this candle only if it was not saved
-      try { msg = test ? await tg(env, "🧪 <b>TEST (not tracked)</b>\n" + caption(s, env), chart) : await send(env, s, chart); } catch (e) { errors.push(s.sym + " send failed: " + e.message); console.log("send failed", s.sym, e.message); continue; }
-      if (env.TRADES && !test) {
-        const trade = { sym: s.sym, side: s.side, tf, kind: s.kind, lvl: s.lvl, entry: s.entry, sl: s.sl, tps: s.tps, riskPct: s.riskPct, passed, t0, stage: 0, cursor: 0, msg };
-        await env.TRADES.put(seen, "1", { expirationTtl: 6 * 3600 });
-        await env.TRADES.put("d:" + day, String((+(await env.TRADES.get("d:" + day)) || 0) + 1), { expirationTtl: 2 * 86400 });
-        const key = `o:${s.sym}:${tf}:${t0}`;
-        await env.TRADES.put(key, JSON.stringify(trade), { expirationTtl: 33 * 86400 });
-        await addOpenKey(env, "o:index", "o:", key);
+      if (test) {
+        calls += 2; let chart = null; try { chart = await renderChart(r, s); } catch (e) { console.log("chart failed", e.message); }
+        try { await tg(env, "🧪 <b>TEST (not tracked)</b>\n" + caption(s, env), chart); }
+        catch (e) { errors.push(s.sym + " send failed: " + e.message); continue; }
+        sent.push(`${s.sym} ${s.side} ${s.kind} ${passed}/8 test`);
+        continue;
       }
-      sent.push(`${s.sym} ${s.side} ${s.kind} ${passed}/8`);
+      if (!env.TRADES) {
+        calls += 2; let chart = null;
+        try { chart = await renderChart(r, s); } catch (e) { console.log("chart failed", e.message); }
+        try { await send(env, s, chart); sent.push(`${s.sym} ${s.side} ${s.kind} ${passed}/8`); }
+        catch (e) { errors.push(s.sym + " send failed: " + e.message); }
+        continue;
+      }
+      if (calls + 6 > 48) { errors.push("subrequest budget reached"); break; }
+      const expiresAt = s.pendingEntry ? (s.setupT0 + 41 * ms) : (s.closeT + ms);
+      const ttl = Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000) + 60);
+      if (await queueEntry(env, { ...s, strategy: "main", signalT0: t0, expiresAt })) {
+        await env.TRADES.put(seen, "1", { expirationTtl: ttl });
+        calls += 6;
+        sent.push(`${s.sym} ${s.side} ${s.kind} ${passed}/8 waiting for entry`);
+      } else errors.push(`${s.sym} pending-entry queue full or expired`);
     }
   }
   console.log("sent", sent, "errors", errors);
@@ -133,14 +180,18 @@ async function safeEq(a, b) {
 
 export default {
   scheduled(e, env, ctx) {
-    if (e.cron === "*/5 * * * *") {
+    if (e.cron === "* * * * *") {
       const m = new Date(e.scheduledTime).getUTCMinutes();
       const whaleAlertsEnabled = env.ENABLE_WHALE_ALERTS === "1";
-      if (m % 15 === 0) ctx.waitUntil(track(env, (t, ev, info) => notifyUpdate(env, t, ev, info)).then((r) => console.log("track", JSON.stringify(r))));
+      ctx.waitUntil((async () => {
+        const p = await monitorEntries(env, (entry, candle) => activatePendingEntry(env, entry, candle));
+        const t = await track(env, (trade, ev, info) => notifyUpdate(env, trade, ev, info), Math.max(4, 36 - p.calls));
+        const s = await spyderTrack(env, (text, reply, chart) => tg(env, text, chart, reply), 12);
+        console.log("entry monitor", JSON.stringify(p), "track", JSON.stringify(t), "spyder track", JSON.stringify(s));
+      })().catch((e) => console.log("minute monitor failed", e.message)));
       // Whale wallet alerts are disabled by default; enable explicitly via ENABLE_WHALE_ALERTS=1 if desired.
-      if (m % 15 !== 0 && whaleAlertsEnabled) ctx.waitUntil(whaleWatch(env, (text) => tg(env, text)).catch(() => {}));
+      if (m % 5 === 0 && m % 15 !== 0 && whaleAlertsEnabled) ctx.waitUntil(whaleWatch(env, (text) => tg(env, text)).catch(() => {}));
       if (m % 15 === 7) ctx.waitUntil(watchdog(env, (text) => tg(env, text)).catch(() => {}));
-      if (m % 15 === 5 && m !== 5) ctx.waitUntil(spyderTrack(env, (text, reply, chart) => tg(env, text, chart, reply)).catch(() => {}));
       if (m % 15 === 10 && env.CRYPTO_EXTRAS !== "0") ctx.waitUntil(ideaTrack(env, (text) => tg(env, text)).catch(() => {}));
       if (m === 5 && env.CRYPTO_EXTRAS !== "0") ctx.waitUntil(radar(env, (text) => tg(env, text)).catch(() => {}));
     }

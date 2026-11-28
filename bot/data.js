@@ -39,3 +39,8 @@ export async function klines15(symbol, start) {
   const res = await get(`/v5/market/kline?category=linear&symbol=${symbol}&interval=15&start=${start}&limit=1000`);
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
 }
+
+export async function klines1m(symbol, start) {
+  const res = await get(`/v5/market/kline?category=linear&symbol=${symbol}&interval=1&start=${start}&limit=1000`);
+  return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
+}

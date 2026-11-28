@@ -101,6 +101,8 @@ function reasons(r, s, tf) {
   } else if (s.kind === "FIB RETRACE") {
     out.push(`Pulled back into the 0.5-0.786 Fibonacci zone of the last ${L ? "up" : "down"} swing`);
     out.push(`Last candle ${L ? "green" : "red"}, price closed back in the trade direction inside the zone`);
+  } else if (s.pendingEntry) {
+    out.push(`${s.kind} formed; waiting for price to touch the FVG entry`);
   } else {
     out.push(`${s.kind} then retrace into a ${L ? "bullish" : "bearish"} FVG, entry order filled`);
   }
@@ -113,15 +115,20 @@ function reasons(r, s, tf) {
 }
 
 // Candidates created by the candle that just closed (fresh FVG fill; EMA retest and Fibonacci pullback are opt-in). Confirmations are applied by the caller.
-export function findSignals(r, tf, { ema = false, fib = false, fvg = true } = {}) {
+export function findSignals(r, tf, { ema = false, fib = false, fvg = true, waitForFvg = false } = {}) {
   const N = r.d.length, found = [];
   for (const side of ["LONG", "SHORT"]) {
     const er = ema && emaRetest(r, side);
     if (er) found.push(er);
     const fb = fib && fibRetrace(r, side, fib === true ? {} : fib);
     if (fb) found.push(fb);
-    const fv = fvg && r.live.setups.filter((x) => x.side === side && x.status === "TRIGGERED" && x.filledBarsAgo === 0)[0];
-    if (fv) found.push({ side, kind: fv.kind, lvl: "FVG", entry: fv.entry, sl: fv.sl, risk: Math.abs(fv.entry - fv.sl) });
+    const status = waitForFvg ? "WAITING" : "TRIGGERED";
+    const fv = fvg && r.live.setups.find((x) => x.side === side && x.status === status && (waitForFvg || x.filledBarsAgo === 0));
+    if (fv) found.push({
+      side, kind: fv.kind, lvl: "FVG", entry: fv.entry, sl: fv.sl,
+      risk: Math.abs(fv.entry - fv.sl), pendingEntry: waitForFvg,
+      setupT0: r.d[fv.t0]?.t, zoneTop: fv.top, zoneBot: fv.bot,
+    });
   }
   return found.filter(withTargets).map((s) => Object.assign(s, { sym: r.sym, tf, reasons: reasons(r, s, tf), closeT: r.d[N - 1].t }));
 }

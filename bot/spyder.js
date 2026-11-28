@@ -1,19 +1,21 @@
 // Spyder Strategy, experimental and paper-tracked, running inside the main worker (free plan allows only 5 crons per account).
 // Signals are checked on the 1H candles the main scan already fetched (no extra data calls). State lives in the TRADES KV under the "sp:" prefix.
-import { klines, klines15 } from "./data.js";
+import { klines, klines1m } from "./data.js";
 import { renderChart } from "./chart.js";
 import { spyderSignal, evaluate } from "./spyder-strategy.js";
-import { addOpenKey, openKeys, removeOpenKey } from "./open-index.js";
+import { openKeys, removeOpenKey } from "./open-index.js";
+import { queueEntry } from "./entry-monitor.js";
 
-const HOUR = 36e5, RR = 1, MAX_DAY = 8, MAX_OPEN = 12;
+const HOUR = 36e5, RR = 1;
+export const SPYDER_MAX_DAY = 8, SPYDER_MAX_OPEN = 12;
 const fmt = (x) => (x >= 100 ? x.toFixed(2) : x >= 1 ? x.toFixed(3) : x >= 0.01 ? x.toFixed(5) : x.toPrecision(4));
 const R = (x) => (x > 0 ? "+" : "") + x.toFixed(1) + "R";
 const FOOT = "<i>🧪 Experimental Spyder strategy. Paper-tracked, backtest was negative after fees. Not financial advice.</i>";
 const base = (s) => s.replace(/USDT$/, "");
 
-const entryText = (t) => [
+const entryText = (t, touched = false) => [
   `${t.side === "LONG" ? "🟢" : "🔴"} <b>SPYDER ${t.side} · #${base(t.sym)}</b>  <i>1H · body sweep</i>`, "━━━━━━━━━━━━━━",
-  `📍 <b>Entry</b>  <code>${fmt(t.entry)}</code>`, `🛑 <b>Stop</b>   <code>${fmt(t.sl)}</code>  (${t.riskPct.toFixed(1)}%)`, `🎯 <b>Target</b> <code>${fmt(t.tp)}</code>  (${t.rr}R)`, "", FOOT,
+  `📍 <b>${touched ? "Entry touched" : "Entry"}</b>  <code>${fmt(t.entry)}</code>`, `🛑 <b>Stop</b>   <code>${fmt(t.sl)}</code>  (${t.riskPct.toFixed(1)}%)`, `🎯 <b>Target</b> <code>${fmt(t.tp)}</code>  (${t.rr}R)`, "", FOOT,
 ].join("\n");
 const eventText = (t, ev) => [
   ev.type === "TP" ? `🏆 <b>SPYDER #${base(t.sym)} ${t.side}: TARGET HIT</b>  (${R(t.r)})` : `🛑 <b>SPYDER #${base(t.sym)} ${t.side}: STOP LOSS</b>  (${R(-1)})`,
@@ -23,36 +25,40 @@ const eventText = (t, ev) => [
 const chartSig = (t, track) => ({ sym: t.sym, side: t.side, tf: "1h", kind: "BODY SWEEP", entry: t.entry, sl: t.sl, tps: [t.tp, t.tp, t.tp], single: true, rr: t.rr, passed: 0, track });
 async function chartFor(d, t, track) { try { return await renderChart({ d }, chartSig(t, track)); } catch (e) { console.log("spyder chart failed", e.message); return null; } }
 
-// d = closed 1H candles of one coin (oldest first). Returns the number of subrequests used (KV + Telegram).
-export async function spyderCheck(env, sym, d, send) {
+// d = closed 1H candles of one coin (oldest first). Returns the estimated KV subrequests used.
+export async function spyderCheck(env, sym, d) {
   const s = spyderSignal(d); if (!s) return 0;
-  const seen = `sp:s:${sym}:${s.t}`, day = new Date().toISOString().slice(0, 10); let calls = 1;
+  const seen = `sp:s:${sym}:${s.t}`; let calls = 1;
   if (await env.TRADES.get(seen)) return calls;
   const keys = await openKeys(env, "sp:o:index", "sp:o:");
   calls++; if (keys.some((key) => key.startsWith(`sp:o:${sym}:`))) return calls;
-  calls++; if ((+(await env.TRADES.get("sp:d:" + day)) || 0) >= MAX_DAY) return calls;
-  calls++; if (keys.length >= MAX_OPEN) return calls;
-  const risk = Math.abs(s.entry - s.sl), t = { sym, side: s.side, entry: s.entry, sl: s.sl, rr: RR, tp: s.side === "LONG" ? s.entry + RR * risk : s.entry - RR * risk, riskPct: (risk / s.entry) * 100, t0: s.t + HOUR, cursor: 0 };
-  calls += 2; const chart = await chartFor(d, t, null);
-  calls++; t.msg = await send(entryText(t), null, chart); // a failed send throws: nothing is saved, so no phantom trade
-  await env.TRADES.put(seen, "1", { expirationTtl: 6 * 3600 });
-  await env.TRADES.put("sp:d:" + day, String((+(await env.TRADES.get("sp:d:" + day)) || 0) + 1), { expirationTtl: 2 * 86400 });
-  const key = `sp:o:${sym}:${t.t0}`;
-  await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 20 * 86400 });
-  await addOpenKey(env, "sp:o:index", "sp:o:", key);
-  return calls + 3;
+  const risk = Math.abs(s.entry - s.sl), t = { sym, tf: "1h", side: s.side, entry: s.entry, sl: s.sl, rr: RR, tp: s.side === "LONG" ? s.entry + RR * risk : s.entry - RR * risk, riskPct: (risk / s.entry) * 100, t0: s.t + HOUR, cursor: 0 };
+  const expiresAt = s.t + 2 * HOUR;
+  if (await queueEntry(env, {
+    ...t, tps: [t.tp, t.tp, t.tp], strategy: "spyder",
+    signalT0: s.t, expiresAt, zoneTop: null, zoneBot: null,
+  })) await env.TRADES.put(seen, "1", { expirationTtl: Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000)) });
+  return calls + 4;
 }
 
-// Checks open Spyder trades against closed 15m candles. A trade is saved only after its Telegram message went out, so a failed one is retried next run.
+export async function notifySpyderEntry(candidate, candle, send) {
+  const t = { ...candidate, t0: candle.t, cursor: candle.t, tp: candidate.tps[0], rr: RR };
+  const k = await klines(t.sym, "1h"), d = k.slice(0, -1).map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
+  t.msg = await send(entryText(t, true), null, await chartFor(d, t, null));
+  return t;
+}
+
+// Checks open Spyder trades against closed one-minute candles.
 export async function spyderTrack(env, send, maxCalls = 20) {
   const now = Date.now(), done = [], errors = []; let calls = 1;
-  for (const name of await openKeys(env, "sp:o:index", "sp:o:")) {
-    if (calls + 3 > maxCalls) break;
+  const keys = await openKeys(env, "sp:o:index", "sp:o:"), start = keys.length ? Math.floor(now / 60e3) % keys.length : 0;
+  for (const name of keys.slice(start).concat(keys.slice(0, start))) {
+    if (calls + 2 > maxCalls) break;
     const t = await env.TRADES.get(name, "json"); calls++;
     if (!t) { await removeOpenKey(env, "sp:o:index", "sp:o:", name); continue; }
     if (now - t.t0 > 7 * 864e5) { await record(env, { ...t, outcome: "EXPIRED", r: null }); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 3; continue; }
-    let cs; try { calls++; cs = await klines15(t.sym, Math.max(t.t0, (t.cursor || 0) + 1)); } catch (e) { errors.push(e.message); continue; }
-    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 15 * 60e3 <= now);
+    let cs; try { calls++; cs = await klines1m(t.sym, Math.max(t.t0, (t.cursor || 0) + 1, now - 10 * 60e3)); } catch (e) { errors.push(e.message); continue; }
+    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 60e3 <= now);
     if (!cs.length) continue;
     const was = t.cursor || 0, ev = evaluate(t, cs);
     if (ev) {
@@ -66,7 +72,7 @@ export async function spyderTrack(env, send, maxCalls = 20) {
     else if (ev || t.cursor - was >= 6 * 36e5) await env.TRADES.put(name, JSON.stringify(t), { expirationTtl: 20 * 86400 }); // only persist on events or every ~6h (KV writes)
   }
   console.log("spyder track", JSON.stringify({ done, errors }));
-  return { done, errors: errors.slice(0, 5) };
+  return { done, errors: errors.slice(0, 5), calls };
 }
 
 async function record(env, t) {
