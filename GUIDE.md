@@ -9,11 +9,13 @@ Ye guide naye developer ke liye hai. Isse repo samajh kar chalana, deploy karna 
 
 ## 1. Ye project kya karta hai
 
-- **Telegram bot**: Bybit ke top 125 USDT perpetual coins ko 1H, 4H aur 1D timeframe par scan karta hai. Jab setup (CHoCH/BOS + FVG entry) 8 mein se kam se kam `MIN_CONF` confirmations pass karta hai, toh chart ke saath signal bhejta hai: Entry, SL, TP1, TP2, TP3.
-- **Trade tracking**: har signal ko 15-min candles se track karta hai aur Telegram par update bhejta hai (TP1 hit, SL breakeven par, TP2 hit, SL TP1 par, SL hit, TP3 hit).
+- **Telegram bot**: Bybit ke top 125 USDT perpetual coins ko 1H, 4H aur 1D timeframe par scan karta hai. Signal ke liye `MIN_CONF` confirmations pass hone ke baad pehle entry queue hoti hai; price ko one-minute candle mein entry touch karna hota hai. Tab chart ke saath Entry, SL aur TP1/2/3 alert bhejta hai.
+- **Trade tracking**: open signals ko closed one-minute candles se check karta hai aur TP/SL events par Telegram update bhejta hai.
 - **Radar**: whale wallets (Hyperliquid), funding aur volume bursts se "trade ideas" banata hai.
 - **Website**: dashboard, live results, radar page (static site).
 - **Reports**: daily aur weekly summary.
+
+Signal worker exchange par orders place nahi karta; Telegram alerts bhejta aur hypothetical trade outcomes track karta hai.
 
 ## 2. Teen hisse (3 parts)
 
@@ -28,7 +30,7 @@ Saath mein ye services use hoti hain:
 - **Telegram Bot API**: messages aur photos bhejne ke liye.
 - **Cloudflare KV (`TRADES`)**: saari state yahin save hoti hai.
 - **QuickChart**: chart image banane ke liye (sirf public candles aur price levels jaate hain).
-- **Hyperliquid API aur leaderboard**: whale wallets ke liye.
+- **Hyperliquid public API aur leaderboard**: whale-wallet monitoring ke liye; trade execution nahi hota.
 
 ## 3. Folder structure
 
@@ -37,6 +39,8 @@ wrangler.jsonc        Worker config: crons, vars, KV binding, assets
 bot/
   worker.js           Entry point: cron routing, run() scanner, Telegram send, HTTP endpoints
   signals.js          Signal logic: swings, CHoCH/BOS, FVG, 8 confirmations, TP/SL levels
+  entry-monitor.js    Entry queue: one-minute candles se entry touch aur stale/exit checks
+  entry-monitor.test.js  Focused entry-monitor tests
   data.js             Bybit API wrapper (6 hosts fallback)
   chart.js            QuickChart image builder
   track.js            Open trades tracking, TP/SL events, watchdog, daily/weekly report
@@ -59,27 +63,28 @@ smc-screener/         Static website (index, dashboard, live, radar) + lib.js (s
 2. `data.js` se tickers aur 400 candles aate hain. Aakhri (forming) candle drop hota hai.
 3. `signals.js` swings, CHoCH/BOS aur FVG entry dhoondhta hai (4H par Fibonacci pullback bhi).
 4. **8 confirmations**: Trend 5/5 (OI ke saath), EMA stack, ADX>=20, Volume>=1x, Funding ok, FVG entry, VWAP flip, Value-area reclaim. Kam se kam `MIN_CONF` pass hone chahiye.
-5. Filters: us candle ka signal pehle post na hua ho, us coin ka trade already open na ho, aur roz ka cap `MAX_DAY` (12) na ho.
-6. Chart banta hai, Telegram par jaata hai, aur trade KV mein save hota hai (`o:SYMBOL:tf:t0`).
+5. Filters: us candle ka signal pehle queue na hua ho aur us coin ka trade already open na ho. `MAX_DAY` (12) cap entry activate hote waqt dobara check hota hai.
+6. Candidate KV queue mein jaata hai. `entry-monitor.js` one-minute candles check karta hai; entry touch se pehle TP/SL aa jaye, same candle mein exit ambiguous ho, ya candidate expire/invalid ho jaye toh alert cancel hota hai. Entry confirm hone par chart/message bhej kar trade `o:SYMBOL:tf:t0` key mein save hota hai.
 
 Levels: SL structure se, TP1 = 1R, TP2 aur TP3 uske multiples (`RR = 2.5` ke aas-paas). `RISK_USD` se position size line message mein aati hai.
 
-## 5. Trade tracking (`track.js`)
+## 5. Entry aur trade tracking (`entry-monitor.js`, `track.js`)
 
-- Har 15 minute (minute `%15 == 0`) par open trades ke 15m candles check hote hain.
+- Har minute pending entries aur open trade tracking check hote hain. Pending-entry queue bounded hai; monitor ek run mein budget ke hisaab se candidates process karta hai.
+- Entry ek closed one-minute candle ke high/low se confirm hoti hai. Agar entry aur TP/SL ek hi candle mein touch hon, ya TP/SL entry se pehle/notification se pehle hit ho, alert suppress hota hai.
+- Monitor Bybit ke latest one-minute candles dekhta hai. Isliye alert candle close hone ke baad aa sakta hai; ye tick-level execution/guarantee nahi hai.
 - Stages: 0 = original SL, 1 = TP1 hit (SL = entry), 2 = TP2 hit (SL = TP1), 3 = TP3 (trade complete).
 - Agar ek candle stop aur target dono touch kare, toh **stop pehle** gina jaata hai (conservative).
 - Outcomes: `SL` (-1R), `BE` (0R), `TP1STOP` (+1R), `TP3`. Purane trades `EXPIRED` hote hain (1H 7 din, 4H 14 din, 1D 30 din).
-- Har event original message par reply banke jaata hai, chart ke saath.
+- Har event original Telegram message par reply banke jaata hai, chart ke saath. Monitoring rotating subset mein hoti hai taaki Worker subrequest budget ke andar rahe.
 - Closed trades `closed` key mein save hote hain (aakhri 300), aur weekly/daily report inhi se banta hai.
 - `isLive`: sirf 1H/4H/1D aur `passed >= 6` wale trades stats aur website mein ginte hain.
 
-## 6. Reliability (alert kabhi lost na ho)
+## 6. Reliability aur retries
 
-Ye sab history mein bugs fix karke jodha gaya:
-- **`pending` retry**: alert bhejna fail ho toh event trade ke `pending` mein jaata hai aur har 15 min mein text-only dobara bheja jaata hai.
+- **`pending` retry**: alert bhejna fail ho toh event trade ke `pending` mein jaata hai aur minute monitor text-only retry karta hai.
 - **Telegram 429**: `tgFetch` retry_after ke hisaab se ruk kar ek baar dobara try karta hai. Photo fail ho toh text par fallback.
-- **Entry send fail**: sirf wo signal skip hota hai, batch nahi rukta.
+- **Entry send fail**: pending candidate queue mein rehta hai aur agle minute dobara try hota hai; batch nahi rukta.
 - **Watchdog** (`watchdog()`, har 15 min par minute :07): agar tracker 45+ min se fail hai ya alerts atke hain, toh Telegram par "⚠️ Radar health warning" aata hai (3 ghante mein ek baar).
 - **Health keys** KV mein: `health:track`, `health:track:ok`, `health:warned`.
 - **Message ID**: closed trades mein `msg` save hota hai, taaki check ho sake ki Telegram ne message accept kiya tha.
@@ -88,7 +93,7 @@ Ye sab history mein bugs fix karke jodha gaya:
 
 - `radar.js` (har ghante, minute 5): volume bursts aur crowded funding dhoondhta hai. Wallet net position aur burst milkar "idea" banate hain (`ideas.js`).
 - `ideas.js` (minute %15 == 10): ideas ko score karta hai (SL = -1R, TP1 = +1.5R, 48 ghante mein expire).
-- `whalewatch.js` (har 5 min): `smc-screener/whales.json` ke wallets ki Hyperliquid positions dekhta hai aur open/close/flip alert deta hai.
+- `whalewatch.js` (har 5 min, `ENABLE_WHALE_ALERTS=1` par): `smc-screener/whales.json` ke wallets ki Hyperliquid positions dekhta hai aur open/close/flip alert deta hai.
 - GitHub Action `whales.yml` roz 03:00 UTC par whales list refresh karke commit aur deploy karta hai.
 
 ## 8. Cron schedule (UTC)
@@ -98,10 +103,10 @@ Ye sab history mein bugs fix karke jodha gaya:
 | `1-5 * * * *` | 1H scan (5 batches) |
 | `1-5 */4 * * *` | 4H scan |
 | `1-5 0 * * *` | 1D scan |
-| `*/5 * * * *` | Har 5 min: whale alerts. Minute %15==0 par tracker, %15==7 par watchdog, %15==10 par ideas, minute 5 par radar |
+| `* * * * *` | Har minute: pending-entry monitor aur open-trade tracker |
 | `30 18 * * *` | 00:00 IST: daily summary (Sunday ko weekly bhi) |
 
-Tracker wale run mein `whaleWatch` nahi chalta, kyunki ek invocation ki subrequest limit (50) tracker ko chahiye.
+Whale alerts enabled hon toh minute `%5 == 0` par chalte hain. Watchdog minute `%15 == 7`, ideas minute `%15 == 10`, aur radar har ghante minute 5 par chalta hai. Tracker aur entry monitor ke liye Cloudflare ki per-invocation 50 subrequest limit ka dhyan rakha gaya hai.
 
 ## 9. Config (`wrangler.jsonc` vars)
 
@@ -143,6 +148,8 @@ Saare `?key=RUN_KEY` maangte hain (ya `Authorization` header):
 | `/__track` | Open trades abhi check karo |
 | `/__weekly?days=7` | Report abhi post karo |
 | `/__whales`, `/__radar`, `/__ideas` | Whale, radar, ideas run karo |
+| `/__spyder` | Spyder stats aur open-trade check |
+| `/__spydersample` | Spyder message format ka preview |
 
 Public (bina key): `/api/trades` aur `/api/ideas` (JSON, website use karti hai).
 
@@ -155,13 +162,13 @@ npx wrangler kv key get closed --namespace-id <ID> --remote           # closed t
 npx wrangler kv key get health:track --namespace-id <ID> --remote     # tracker health
 ```
 
-KV keys: `o:SYM:tf:t0` (open trade), `s:SYM:tf:t0` (is candle ka signal post ho chuka, 6 ghante), `d:YYYY-MM-DD` (din ka counter), `closed`, `ideas_open`, `health:*`.
+KV keys: `o:SYM:tf:t0` (open trade), `o:index` (open-trade index), `p:entry:*` (pending entry), `entry:index:tf` (pending queue index), `s:SYM:tf:kind:t0` (signal dedupe), `d:YYYY-MM-DD` (daily counter), `closed`, `ideas_open`, `health:*`.
 
 Common problems:
-- **Signal nahi aa raha**: `MIN_CONF` bahut strict ho sakta hai, `MAX_DAY` poora ho gaya ho, ya us coin ka trade already open ho.
-- **Bybit 403**: kabhi-kabhi aata hai. Tracker agle run mein catch-up karta hai (cursor save rehta hai), alert late aata hai lekin lost nahi hota.
+- **Signal nahi aa raha**: `MIN_CONF` bahut strict ho sakta hai, `MAX_DAY` poora ho gaya ho, entry price touch na hua ho, ya queue full ho. Worker logs mein `pending-entry queue full or expired` dekho.
+- **Bybit 403**: `data.js` fallback hosts try karta hai. Persistent API/cron gap mein one-minute monitoring late ho sakti hai; exact tick history guarantee nahi hoti.
 - **"Too many subrequests"**: free plan limit 50. Retry loops ya extra fetches mat badhao.
-- **Alert nahi aaya**: `health:track` ke errors dekho, trade ka `pending` check karo.
+- **TP/SL update nahi aaya**: `health:track` ke errors dekho, open trade ka `pending` field check karo.
 
 ## 13. Ab tak jo kiya aur seekha (changelog ka saar)
 
@@ -172,6 +179,10 @@ Common problems:
 - Bybit par retry round try kiya, lekin subrequest limit khaa gaya, isliye hata diya.
 - Tracker wale run se `whaleWatch` alag kiya.
 - Closed trades mein Telegram `msg` ID save hone lagi.
+- KV `list()` daily quota issue ke baad open-trade index add kiya; dashboard open-trade data unavailable ho tab closed results phir bhi dikhata hai.
+- Telegram alerts ab entry touch hone ke baad hi bhejte hain. Pending signal par one-minute candles se pre-entry TP/SL, same-candle ambiguity, stale touch aur FVG invalidation check hota hai.
+- TP/SL tracking ko one-minute candles par laya aur monitor ko free Worker subrequest budget ke andar rakhne ke liye open trades rotate kiye.
+- Minute cron (`* * * * *`) entry monitor/tracker ke liye add kiya; whale, ideas, radar aur watchdog ko unke kam-frequent schedule par rakha.
 
 ## 14. Backtest (`node bot/backtest.mjs 4h 40 3000`)
 
@@ -195,9 +206,9 @@ Bybit history, OI aur funding history ke saath, fees ke baad (~0.13%). Approx (4
 
 Ek alag experimental strategy `bot/spyder-strategy.js` mein hai aur `bot/spyder.js` main worker ke andar chalti hai (free plan par account mein sirf 5 crons allowed hain, isliye alag worker nahi).
 
-- **Rules**: 1H par pichli candle ki body (>=70% of range) bearish/bullish, uska body edge usse pehli candle se align (tol 0.5%), phir current candle dono bodies ko sweep karke wapas andar close kare. Entry usi close par, SL sweep wick ke bahar, fixed TP 2R (1:2), chart ke saath.
-- **Kahan chalti hai**: 1H scan mein jo candles main bot pehle se fetch karta hai unhi par check hota hai (extra data call nahi). Tracking `*/5` cron par minute :20, :35, :50 par.
-- **KV keys**: `sp:o:*` (open), `sp:s:*` (dedupe), `sp:d:*` (daily count), `sp:closed`. Max 8 signals/din, 12 open.
+- **Rules**: 1H par pichli candle ki body (>=70% of range) bearish/bullish, uska body edge usse pehli candle se align (tol 0.5%), phir current candle dono bodies ko sweep karke wapas andar close kare. Setup ke baad entry ko one-minute candle se confirm karta hai; SL sweep wick ke bahar aur fixed TP 1R (1:1) hai.
+- **Kahan chalti hai**: 1H scan mein jo candles main bot pehle se fetch karta hai unhi par check hota hai (extra data call nahi). Entry queue aur open positions ka tracker minute cron par chalte hain.
+- **KV keys**: `sp:o:*` (open), `sp:o:index` (open index), `p:entry:spyder:*` (pending entry), `sp:s:*` (dedupe), `sp:d:*` (daily count), `sp:closed`. Max 8 signals/din, 12 open.
 - **Warning**: `node bot/backtest-spyder.mjs 1h 40 3000` ka result fees ke baad negative ya ~0 tha. Ye sirf live result naapne ke liye hai. `/__spyder?key=RUN_KEY` se stats (win rate, net R) dekho.
 - **Bot 2 (markets, Spyder-only)**: `wrangler.markets.jsonc` alag Cloudflare account par deploy hota hai (`npx wrangler deploy -c wrangler.markets.jsonc`). `ONLY_SPYDER=1` se sirf Spyder chalti hai, `CRYPTO_EXTRAS=0` se whale/ideas/radar band, aur `SYMBOLS` mein gold, silver, oil, forex aur stocks ke 24 Bybit symbols hain. Preview: `/__spydersample?key=RUN_KEY`.
 
@@ -339,7 +350,7 @@ Market Flow me sub-tabs: Overview | Derivatives | Movers | Chains & ETF | Watchl
 
 **A. Telegram signal bot (`bot/`, `wrangler.jsonc`)**
 - Bybit top 125 perps par 1H/4H/1D scan, CHoCH/BOS + FVG, 8 me se `MIN_CONF` (ab 6) confirmations. Entry/SL/TP1-3 + chart Telegram par.
-- Trade tracker (15m candles): TP1 hit, SL breakeven, TP2 hit, SL to TP1, SL hit, TP3. TP1/TP2 message ka `undefined` crash bug fix hua. Retry/429/watchdog add.
+- Entry queue: signal tabhi Telegram par jaata hai jab one-minute candle entry touch confirm kare; TP/SL pehle hit ho ya same candle mein ambiguous ho toh cancel. Trade tracker one-minute candles par TP1/SL/TP2/TP3 updates deta hai. Retry/429/watchdog add.
 - Radar (whale wallets, funding, volume burst), daily/weekly report, Spyder strategy (24 markets: gold, forex, stocks) alag worker `wrangler.markets.jsonc`.
 - Sirf Spyder wala markets bot naye Cloudflare account par deploy; signal na aane wale issues (cron/limits) debug hue.
 
