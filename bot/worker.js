@@ -172,19 +172,6 @@ async function notifyUpdate(env, t, ev, info) {
   return tg(env, eventText(t, ev), chart, t.msg);
 }
 
-async function sendSkyCorrectionOnce(env) {
-  const key = "migration:sky-short-4h-correction-2026-11-20";
-  if (await env.TRADES.get(key)) return;
-  const messageId = await tg(env, [
-    "⚠️ <b>Correction — SKY SHORT · 4H (20 Nov)</b>",
-    "",
-    "The STOP LOSS alert sent on 28 Nov was incorrect. Original Hyperliquid candles show TP1 was reached, then price returned to entry.",
-    "Final result: <b>BREAKEVEN (0R)</b>. The live results record has been corrected.",
-  ].join("\n"), null, 2234);
-  await env.TRADES.put(key, JSON.stringify({ sentAt: Date.now(), messageId }));
-  console.log("sent historical SKY correction", messageId);
-}
-
 // Constant-time compare via SHA-256 digests so key length/prefix does not leak through timing.
 async function safeEq(a, b) {
   const h = async (x) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(x)));
@@ -200,9 +187,8 @@ export default {
       const m = new Date(e.scheduledTime).getUTCMinutes();
       const whaleAlertsEnabled = env.ENABLE_WHALE_ALERTS === "1";
       ctx.waitUntil((async () => {
-        try { await sendSkyCorrectionOnce(env); } catch (e) { console.log("historical SKY correction failed", e.message); }
         const p = await monitorEntries(env, (entry, candle) => activatePendingEntry(env, entry, candle));
-        const t = await track(env, (trade, ev, info) => notifyUpdate(env, trade, ev, info), Math.max(4, 32 - p.calls));
+        const t = await track(env, (trade, ev, info) => notifyUpdate(env, trade, ev, info), Math.max(4, 36 - p.calls));
         const s = await spyderTrack(env, (text, reply, chart) => tg(env, text, chart, reply), 12);
         console.log("entry monitor", JSON.stringify(p), "track", JSON.stringify(t), "spyder track", JSON.stringify(s));
       })().catch((e) => console.log("minute monitor failed", e.message)));
