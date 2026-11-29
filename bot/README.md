@@ -33,12 +33,11 @@ curl -X POST "https://YOUR-WORKER.workers.dev/__tweet" \
     "username": "Mundr1Priyanshu",
     "tweet_id": "1234567890",
     "text": "Tweet text here",
-    "thought": "Short insight or summary",
     "link": "https://x.com/Mundr1Priyanshu/status/1234567890"
   }'
 ```
 
-The Telegram channel/group must use `TG_CHAT=@Qunatcult` or the channel's numeric chat ID. Set `TG_TOKEN` and `TG_CHAT` with Wrangler secrets. The webhook rejects posts from another X username and de-duplicates reposted tweets for 7 days.
+The Telegram message contains the tweet text and original X link only. The Telegram channel/group must use `TG_CHAT=@Qunatcult` or the channel's numeric chat ID. Set `TG_TOKEN` and `TG_CHAT` with Wrangler secrets. The webhook rejects posts from another X username and de-duplicates reposted tweets for 7 days.
 
 ## Trade tracking and weekly report
 Needs the KV namespace bound as `TRADES` (see `wrangler.jsonc`). Every posted signal is stored; a cron every 15 min checks closed 15m candles and replies to the original message with a chart:

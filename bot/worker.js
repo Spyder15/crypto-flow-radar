@@ -74,13 +74,6 @@ function tweetLink(payload) {
   return id ? `https://x.com/${username}/status/${id}` : "https://x.com/" + username;
 }
 
-function fallbackThought(text) {
-  const clean = text.replace(/\bhttps?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
-  const sentence = clean.split(/[.!?\n]/)[0]?.trim();
-  if (!sentence) return "Naya X update.";
-  return sentence.length <= 180 ? sentence : sentence.slice(0, 177) + "...";
-}
-
 async function handleTweetWebhook(req, env) {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   let payload;
@@ -98,19 +91,11 @@ async function handleTweetWebhook(req, env) {
     if (await env.TRADES.get(dedupeKey)) return Response.json({ ok: true, duplicate: true });
   }
 
-  const thought = typeof payload.thought === "string" && payload.thought.trim()
-    ? payload.thought.trim()
-    : typeof payload.summary === "string" && payload.summary.trim()
-      ? payload.summary.trim()
-      : fallbackThought(text);
   const link = tweetLink(payload);
   const message = [
     "<b>🐦 New tweet</b>",
     "",
     esc(text),
-    "",
-    "<b>🧠 Thought</b>",
-    esc(thought),
     "",
     `<a href="${esc(link)}">View original tweet on X</a>`,
   ].join("\n");
