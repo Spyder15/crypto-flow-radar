@@ -1,4 +1,4 @@
-import { tickers, klines } from "./data.js";
+import { tickersWithCache, klines } from "./data.js";
 import { addIdea } from "./ideas.js";
 
 const WALLET_NET = 5e6, IDEA_MIN = 3, BURST_MIN = 3, FUND_MIN = 0.05, TOP = 15; // FUND_MIN is in percent (8h rate)
@@ -8,7 +8,7 @@ const sym = (s) => s.replace(/USDT$/, "");
 
 // Hourly scan: volume bursts vs each coin's own 24h hourly average, plus crowded funding. Dedupes per hour in KV.
 export async function radar(env, send) {
-  const ts = await tickers(), hr = Math.floor(Date.now() / 36e5), lines = [];
+  const ts = await tickersWithCache(env.TRADES), hr = Math.floor(Date.now() / 36e5), lines = [];
   const seen = async (k) => { if (await env.TRADES.get(k)) return true; await env.TRADES.put(k, "1", { expirationTtl: 7200 }); return false; };
 
   for (const f of ts.filter((t) => t.fund != null && t.vol > 5e6 && Math.abs(t.fund) >= FUND_MIN).sort((a, b) => Math.abs(b.fund) - Math.abs(a.fund)).slice(0, 3))

@@ -3,6 +3,9 @@ const HOSTS = ["https://api.bybit.com", "https://api.bytick.com", "https://api.b
 const IV = { "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
 const OI_IV = { "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1d" };
 const TF_MS = { "15m": 15 * 60e3, "1h": 60 * 60e3, "4h": 4 * 60 * 60e3, "1d": 24 * 60 * 60e3 };
+const TICKER_CACHE_KEY = "market:tickers:v1";
+const TICKER_CACHE_MAX_AGE_MS = 60 * 60e3;
+const TICKER_CACHE_TTL_SECONDS = 2 * 60 * 60;
 
 export const isBybitSymbol = (symbol) => /USDT$/i.test(symbol);
 export function bybitSymbol(symbol) {
@@ -41,6 +44,54 @@ async function get(path) {
 export async function tickers() {
   const res = await get("/v5/market/tickers?category=linear");
   return res.list.filter((t) => t.symbol.endsWith("USDT")).map((t) => ({ symbol: t.symbol, vol: +t.turnover24h, fund: t.fundingRate === "" ? null : +t.fundingRate * 100 }));
+}
+
+function validTickerSnapshot(snapshot) {
+  return !!snapshot
+    && typeof snapshot === "object"
+    && Number.isSafeInteger(snapshot.fetchedAt)
+    && Array.isArray(snapshot.tickers)
+    && snapshot.tickers.length > 0
+    && snapshot.tickers.every((ticker) =>
+      ticker
+      && typeof ticker.symbol === "string"
+      && ticker.symbol.endsWith("USDT")
+      && Number.isFinite(ticker.vol)
+      && (ticker.fund === null || Number.isFinite(ticker.fund)));
+}
+
+export async function tickersWithCache(kv, now = Date.now()) {
+  try {
+    const fresh = await tickers();
+    if (kv && fresh.length > 0) {
+      try {
+        await kv.put(TICKER_CACHE_KEY, JSON.stringify({ fetchedAt: now, tickers: fresh }), { expirationTtl: TICKER_CACHE_TTL_SECONDS });
+      } catch (error) {
+        console.error("Bybit ticker cache write failed", error instanceof Error ? error.message : String(error));
+      }
+    }
+    return fresh;
+  } catch (fetchError) {
+    if (!kv) throw fetchError;
+
+    let snapshot;
+    try {
+      snapshot = await kv.get(TICKER_CACHE_KEY, "json");
+    } catch (error) {
+      console.error("Bybit ticker cache read failed", error instanceof Error ? error.message : String(error));
+      throw fetchError;
+    }
+
+    const age = validTickerSnapshot(snapshot) ? now - snapshot.fetchedAt : Infinity;
+    if (age >= 0 && age <= TICKER_CACHE_MAX_AGE_MS) {
+      console.warn(`Bybit ticker request failed (${fetchError instanceof Error ? fetchError.message : String(fetchError)}); using ${Math.floor(age / 60e3)}m-old cached snapshot`);
+      return snapshot.tickers;
+    }
+    if (snapshot != null) {
+      console.error(`Bybit ticker cache is invalid or older than 1h; current request failed (${fetchError instanceof Error ? fetchError.message : String(fetchError)})`);
+    }
+    throw fetchError;
+  }
 }
 
 // Same row layout as Binance klines (oldest first, last = forming candle).

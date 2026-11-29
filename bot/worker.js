@@ -5,7 +5,7 @@ import { ideaTrack, ideaStats } from "./ideas.js";
 import { TF_MS, CHECKS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
 import { renderChart, fmt } from "./chart.js";
 import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
-import { tickers, klines, openInterest } from "./data.js";
+import { tickersWithCache, klines, openInterest } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
 import { monitorEntries, queueEntry } from "./entry-monitor.js";
 
@@ -149,7 +149,7 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
   if (!force && sinceClose > 10 * 60e3) return { skipped: true };
   if (env.ONLY_SPYDER === "1" && tf !== "1h") return { skipped: true }; // Spyder strategy only runs on 1H
   const wanted = (env.SYMBOLS || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean);
-  const tk = await tickers(), fund = {}; tk.forEach((t) => { fund[t.symbol] = t.fund; });
+  const tk = await tickersWithCache(env.TRADES), fund = {}; tk.forEach((t) => { fund[t.symbol] = t.fund; });
   const list = wanted.length ? wanted.map((symbol) => ({ symbol })).slice(batch * size, (batch + 1) * size) : tk.filter((t) => !SKIP.test(t.symbol.replace(/USDT$/, "")) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(batch * size, (batch + 1) * size);
   if (batch === 4) (env.INCLUDE || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean).forEach((symbol) => list.push({ symbol })); // extra symbols ride in the last batch
   const sent = [], errors = []; let calls = 1; // free plan: max 50 subrequests per run

@@ -19,6 +19,8 @@ Notes: Check data access with `/__run`. The free Workers plan allows 50 subreque
 ## Symbols and data
 Data comes from the Bybit public API (`bot/data.js`), because Binance returns HTTP 403 to Cloudflare Workers. Coins are ranked by 24h turnover (commodities and stock perps skipped) and split into 5 batches of `BATCH` (25) = top 125 coins. Each scan cron fires at minute 1-5 after a candle close and scans one batch per minute, because the free Workers plan allows 50 subrequests per run. Set `SYMBOLS` in `wrangler.jsonc` to scan a fixed list instead.
 
+If Bybit's ticker-universe request fails, the scanner can use its last successful ticker snapshot for up to one hour. Candles and open-interest data are still fetched live; the fallback is logged. The snapshot uses KV key `market:tickers:v1` and does not require KV list operations.
+
 Manual test: `/__run?key=<RUN_KEY>&batch=0` (batch 0-4).
 
 ## Post tweets to Telegram
