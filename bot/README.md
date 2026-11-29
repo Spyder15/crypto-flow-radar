@@ -21,6 +21,25 @@ Data comes from the Bybit public API (`bot/data.js`), because Binance returns HT
 
 Manual test: `/__run?key=<RUN_KEY>&batch=0` (batch 0-4).
 
+## Post tweets to Telegram
+
+The worker accepts a protected webhook at `POST /__tweet`. Use it from Zapier, Make, Pipedream, or any X/Twitter automation that can send an HTTP JSON request.
+
+```bash
+curl -X POST "https://YOUR-WORKER.workers.dev/__tweet" \
+  -H "Authorization: Bearer YOUR_RUN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "username": "Mundr1Priyanshu",
+    "tweet_id": "1234567890",
+    "text": "Tweet text here",
+    "thought": "Short insight or summary",
+    "link": "https://x.com/Mundr1Priyanshu/status/1234567890"
+  }'
+```
+
+The Telegram channel/group must use `TG_CHAT=@Qunatcult` or the channel's numeric chat ID. Set `TG_TOKEN` and `TG_CHAT` with Wrangler secrets. The webhook rejects posts from another X username and de-duplicates reposted tweets for 7 days.
+
 ## Trade tracking and weekly report
 Needs the KV namespace bound as `TRADES` (see `wrangler.jsonc`). Every posted signal is stored; a cron every 15 min checks closed 15m candles and replies to the original message with a chart:
 - TP1 hit: move SL to breakeven. TP2 hit: move SL to TP1. TP3 hit: trade complete.

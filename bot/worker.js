@@ -65,6 +65,59 @@ async function tg(env, text, chart, replyTo) {
   if (!r.ok) throw new Error("telegram " + r.status + " " + (await r.text()));
   return (await r.json()).result.message_id;
 }
+
+function tweetLink(payload) {
+  const supplied = typeof payload.url === "string" ? payload.url : typeof payload.link === "string" ? payload.link : "";
+  if (/^https?:\/\//i.test(supplied)) return supplied;
+  const username = (typeof payload.username === "string" ? payload.username : "Mundr1Priyanshu").replace(/^@/, "");
+  const id = typeof payload.tweet_id === "string" ? payload.tweet_id : typeof payload.id === "string" ? payload.id : "";
+  return id ? `https://x.com/${username}/status/${id}` : "https://x.com/" + username;
+}
+
+function fallbackThought(text) {
+  const clean = text.replace(/\bhttps?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+  const sentence = clean.split(/[.!?\n]/)[0]?.trim();
+  if (!sentence) return "Naya X update.";
+  return sentence.length <= 180 ? sentence : sentence.slice(0, 177) + "...";
+}
+
+async function handleTweetWebhook(req, env) {
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  let payload;
+  try { payload = await req.json(); } catch (e) { return Response.json({ error: "invalid JSON" }, { status: 400 }); }
+  const text = typeof payload.text === "string" ? payload.text : typeof payload.tweet_text === "string" ? payload.tweet_text : "";
+  if (!text.trim()) return Response.json({ error: "text/tweet_text is required" }, { status: 400 });
+  const username = (typeof payload.username === "string" ? payload.username : "").replace(/^@/, "");
+  if (username && username.toLowerCase() !== "mundr1priyanshu") return Response.json({ error: "tweet from a different account" }, { status: 403 });
+
+  const tweetId = typeof payload.tweet_id === "string" ? payload.tweet_id : typeof payload.id === "string" ? payload.id : "";
+  const dedupeId = tweetId || `${text.slice(0, 120)}:${tweetLink(payload)}`;
+  let dedupeKey = "";
+  if (env.TRADES) {
+    dedupeKey = "tweet:" + await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dedupeId)).then((b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join(""));
+    if (await env.TRADES.get(dedupeKey)) return Response.json({ ok: true, duplicate: true });
+  }
+
+  const thought = typeof payload.thought === "string" && payload.thought.trim()
+    ? payload.thought.trim()
+    : typeof payload.summary === "string" && payload.summary.trim()
+      ? payload.summary.trim()
+      : fallbackThought(text);
+  const link = tweetLink(payload);
+  const message = [
+    "<b>🐦 New tweet</b>",
+    "",
+    esc(text),
+    "",
+    "<b>🧠 Thought</b>",
+    esc(thought),
+    "",
+    `<a href="${esc(link)}">View original tweet on X</a>`,
+  ].join("\n");
+  const messageId = await tg(env, message);
+  if (dedupeKey) await env.TRADES.put(dedupeKey, "1", { expirationTtl: 7 * 86400 });
+  return Response.json({ ok: true, message_id: messageId });
+}
 const send = (env, s, chart) => tg(env, caption(s, env), chart);
 
 async function activatePendingEntry(env, candidate, candle) {
@@ -209,6 +262,11 @@ export default {
     const u = new URL(req.url);
     const given = (req.headers.get("authorization") || "").replace(/^Bearer /i, "") || u.searchParams.get("key") || "";
     const ok = !!env.RUN_KEY && given.length > 0 && (await safeEq(given, env.RUN_KEY));
+    if (u.pathname === "/__tweet") {
+      if (!ok) return new Response("Unauthorized", { status: 401 });
+      try { return await handleTweetWebhook(req, env); }
+      catch (e) { console.log("tweet webhook failed", e.message); return Response.json({ error: "Telegram send failed" }, { status: 502 }); }
+    }
     if (ok && u.pathname === "/__radar") return Response.json(await radar(env, (text) => tg(env, text)));
     if (ok && u.pathname === "/__sample") {
       const site = "https://crypto-flow-radar.live-scanner.workers.dev/radar.html", w = (a) => `<a href="https://hypurrscan.io/address/${a}">0x5b5d…c060</a>`;
