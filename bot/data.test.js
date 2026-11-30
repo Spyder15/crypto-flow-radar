@@ -1,6 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bybitSymbol, klines1m, tickersWithCache } from "./data.js";
+import { bybitSymbol, klines1m, openInterest, tickersWithCache } from "./data.js";
+
+test("uses the Bybit proxy for one-minute candles and preserves symbol and start", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(new URL(url));
+    return { ok: true, async json() { return { retCode: 0, result: { list: [["60000", "10", "11", "9", "10.5"]] } }; } };
+  };
+  try {
+    assert.deepEqual(await klines1m("BTCUSDT", 60_000), [{ t: 60_000, o: 10, h: 11, l: 9, c: 10.5 }]);
+    assert.equal(urls.length, 1);
+    assert.equal(urls[0].hostname, "bybit-proxy.spyder-radar.workers.dev");
+    assert.equal(urls[0].searchParams.get("symbol"), "BTCUSDT");
+    assert.equal(urls[0].searchParams.get("start"), "60000");
+    assert.equal(urls[0].searchParams.get("interval"), "1");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("falls back to direct Bybit if the proxy fails", async () => {
+  const originalFetch = globalThis.fetch;
+  const hosts = [];
+  globalThis.fetch = async (url) => {
+    hosts.push(new URL(url).hostname);
+    if (hosts.length === 1) return { ok: false, status: 502 };
+    return { ok: true, async json() { return { retCode: 0, result: { list: [["60000", "10", "11", "9", "10.5"]] } }; } };
+  };
+  try {
+    assert.deepEqual(await klines1m("BTCUSDT", 60_000), [{ t: 60_000, o: 10, h: 11, l: 9, c: 10.5 }]);
+    assert.deepEqual(hosts, ["bybit-proxy.spyder-radar.workers.dev", "api.bybit.com"]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("keeps open interest on direct Bybit because the proxy does not support it", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(new URL(url).hostname, "api.bybit.com");
+    return { ok: true, async json() { return { retCode: 0, result: { list: [{ openInterest: "2" }, { openInterest: "1" }] } }; } };
+  };
+  try {
+    assert.deepEqual(await openInterest("BTCUSDT", "1h"), [1, 2]);
+  } finally { globalThis.fetch = originalFetch; }
+});
 
 test("normalizes legacy venue-prefixed and bare symbols for Bybit linear markets", () => {
   assert.equal(bybitSymbol("xyz:TSM"), "TSMUSDT");

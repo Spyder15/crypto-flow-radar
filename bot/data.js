@@ -1,5 +1,6 @@
 // Market data from Bybit public API (Binance blocks Cloudflare Workers with 403).
 const HOSTS = ["https://api.bybit.com", "https://api.bytick.com", "https://api.bybitglobal.com", "https://api.bybit.nl", "https://api.bybit.kz", "https://api.byhkbit.com"];
+const PROXY = "https://bybit-proxy.spyder-radar.workers.dev";
 const IV = { "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
 const OI_IV = { "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1d" };
 const TF_MS = { "15m": 15 * 60e3, "1h": 60 * 60e3, "4h": 4 * 60 * 60e3, "1d": 24 * 60 * 60e3 };
@@ -24,8 +25,9 @@ async function hyperliquidKlines(symbol, interval, start, end = Date.now()) {
 
 async function get(path) {
   let last = "";
+  const hosts = /^\/v5\/market\/(?:tickers|kline)\?/.test(path) ? [PROXY, ...HOSTS] : HOSTS;
   for (let round = 0; round < 1; round++) { // one pass only: every failed host costs a subrequest (free plan limit 50 per run)
-    for (const h of HOSTS) {
+    for (const h of hosts) {
       try {
         const r = await fetch(h + path, { headers: { "user-agent": "Mozilla/5.0", accept: "application/json" } });
         if (r.ok) {
