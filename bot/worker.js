@@ -2,8 +2,9 @@ import { track, watchdog, weekly, eventText, loadOpen, isLive } from "./track.js
 import { radar } from "./radar.js";
 import { whaleWatch } from "./whalewatch.js";
 import { ideaTrack, ideaStats } from "./ideas.js";
-import { TF_MS, CHECKS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
-import { renderChart, fmt } from "./chart.js";
+import { TF_MS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
+import { renderChart } from "./chart.js";
+import { caption, esc } from "./caption.js";
 import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, recordSpyderHealth, activeSpyderKeys, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
 import { tickersWithCache, klines, openInterest, isTelegramTrade } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
@@ -12,34 +13,6 @@ import { entryExpiry, monitorEntries, queueEntry } from "./entry-monitor.js";
 // Per-timeframe strategies, picked from the backtest (bot/README.md).
 const STRAT = { "1h": {}, "4h": { ema: true, fib: { minLeg: 4 } }, "1d": {} };
 const SKIP = /^(XAU|XAG|XAUT|XPT|XPD|CL|BZ|COPPER|NATGAS|SOXL|SPY|MU|SKHYNIX|SNDK|KORU|SPCX|SOXS|CRCL|ORCL|TSLA|NVDA|AAPL|MSTR|COIN|HOOD)$/;
-const esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-
-function caption(s, env = {}) {
-  const L = s.side === "LONG", base = s.sym.replace(/USDT$/, "");
-  const row = (k, t) => `${s.ck[k] ? "✅" : "▫️"} ${t}`;
-  const ck = CHECKS.map(([k, t]) => row(k, t));
-  const pairs = []; for (let i = 0; i < ck.length; i += 2) pairs.push(ck.slice(i, i + 2).join("   "));
-  return [
-    `${L ? "🟢" : "🔴"} <b>${L ? "LONG" : "SHORT"} · #${esc(base)}</b>  <i>${s.tf.toUpperCase()} · ${esc(s.kind)}${s.kind === "EMA RETEST" ? " " + s.lvl : ""}</i>`,
-    "━━━━━━━━━━━━━━",
-    `📍 <b>${s.entryTouched ? "Entry touched" : "Entry"}</b>   <code>${fmt(s.entry)}</code>`,
-    `🛑 <b>Stop</b>    <code>${fmt(s.sl)}</code>  (${s.riskPct.toFixed(1)}%)`,
-    `🎯 <b>TP1</b>     <code>${fmt(s.tps[0])}</code>  (1R)`,
-    `🎯 <b>TP2</b>     <code>${fmt(s.tps[1])}</code>`,
-    `🎯 <b>TP3</b>     <code>${fmt(s.tps[2])}</code>`,
-    ...(+env.RISK_USD > 0 ? [`💰 <i>Risk $${+env.RISK_USD}: size ≈ ${fmt(+env.RISK_USD / s.risk)} ${esc(base)} (≈ $${Math.round((+env.RISK_USD / s.risk) * s.entry)} notional)</i>`] : []),
-    "━━━━━━━━━━━━━━",
-    `📊 <b>Confirmations ${s.passed}/8</b>`,
-    ...pairs,
-    "━━━━━━━━━━━━━━",
-    "🧠 <b>Why this trade</b>",
-    ...s.reasons.map((x) => "▸ " + esc(x)),
-    "",
-    "<i>⚠️ Not financial advice. No proven edge; wins and losses both posted. Trade at your own risk.</i>",
-    "<b>— SPYDER Flow Radar</b> · <a href=\"https://crypto-flow-radar.live-scanner.workers.dev/live.html\">📊 Live results</a>",
-  ].join("\n");
-}
-
 // Telegram rate limit (429): wait the requested time (max 20s) and retry once.
 async function tgFetch(url, init) {
   let r = await fetch(url, init);

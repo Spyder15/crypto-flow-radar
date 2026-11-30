@@ -5,7 +5,7 @@ import { renderChart } from "./chart.js";
 import { spyderSignal, evaluate } from "./spyder-strategy.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 import { queueEntry } from "./entry-monitor.js";
-import { delayedNotice, normalizeTradeNumbers } from "./track.js";
+import { delayedNotice, normalizeTradeNumbers, priceMoveText } from "./track.js";
 
 const HOUR = 36e5, RR = 1;
 export const SPYDER_MAX_DAY = 8, SPYDER_MAX_OPEN = 12;
@@ -15,12 +15,13 @@ const FOOT = "<i>🧪 Experimental Spyder strategy. Paper-tracked, backtest was 
 const base = (s) => s.replace(/USDT$/, "");
 
 const entryText = (t, touched = false) => [
-  `${t.side === "LONG" ? "🟢" : "🔴"} <b>SPYDER ${t.side} · #${base(t.sym)}</b>  <i>1H · body sweep</i>`, "━━━━━━━━━━━━━━",
-  `📍 <b>${touched ? "Entry touched" : "Entry"}</b>  <code>${fmt(t.entry)}</code>`, `🛑 <b>Stop</b>   <code>${fmt(t.sl)}</code>  (${t.riskPct.toFixed(1)}%)`, `🎯 <b>Target</b> <code>${fmt(t.tp)}</code>  (${t.rr}R)`, "", FOOT,
+  `${t.side === "LONG" ? "🟢" : "🔴"} <b>#${base(t.sym)} · SPYDER ${t.side}</b>  <i>1H · body sweep</i>`, "━━━━━━━━━━━━━━",
+  `📍 <b>${touched ? "Entry touched" : "Entry"}</b> <code>${fmt(t.entry)}</code>  |  🛑 <b>Stop</b> <code>${fmt(t.sl)}</code> (${t.riskPct.toFixed(1)}%)`,
+  `🎯 <b>Target</b> <code>${fmt(t.tp)}</code> (${t.rr}R)`, "", FOOT,
 ].join("\n");
 const eventText = (t, ev) => delayedNotice(t.cursor) + [
   ev.type === "TP" ? `🏆 <b>SPYDER #${base(t.sym)} ${t.side}: TARGET HIT</b>  (${R(t.r)})` : `🛑 <b>SPYDER #${base(t.sym)} ${t.side}: STOP LOSS</b>  (${R(-1)})`,
-  `Level <code>${fmt(ev.price)}</code>. Trade closed.`, "", FOOT,
+  `Level <code>${fmt(ev.price)}</code>. Trade closed.`, priceMoveText(t, ev.price), "", FOOT,
 ].join("\n");
 
 const chartSig = (t, track) => ({ sym: t.sym, side: t.side, tf: "1h", kind: "BODY SWEEP", entry: t.entry, sl: t.sl, tps: [t.tp, t.tp, t.tp], single: true, rr: t.rr, passed: 0, track });

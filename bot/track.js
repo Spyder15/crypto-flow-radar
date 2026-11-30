@@ -48,6 +48,12 @@ export function evaluate(t, candles, candleMs = 60e3) {
 }
 
 const R = (x) => typeof x !== "number" ? "" : (Math.abs(x) < 0.05 ? "0.0" : (x > 0 ? "+" : "") + x.toFixed(1)) + "R";
+export function priceMoveText(t, price) {
+  if (!(t.entry > 0) || !Number.isFinite(price) || !["LONG", "SHORT"].includes(t.side)) return "";
+  const move = (price - t.entry) / t.entry * 100 * (t.side === "LONG" ? 1 : -1);
+  const rounded = Math.abs(move) < 0.005 ? 0 : move;
+  return `📊 Price move: <b>${rounded > 0 ? "+" : ""}${rounded.toFixed(2)}%</b> <i>(unleveraged, before fees)</i>`;
+}
 export function delayedNotice(candleTime, now = Date.now()) {
   if (!Number.isFinite(candleTime) || now - (candleTime + 60e3) <= 5 * 60e3) return "";
   return `⚠️ <b>DELAYED UPDATE</b> — candle closed ${new Date(candleTime + 60e3).toISOString()} UTC. Historical result, not a live action signal.\n\n`;
@@ -62,10 +68,11 @@ export function eventText(t, ev) {
     TP2: [`🎯 <b>TP2 HIT</b> ✅✅  (${R(rOf(t, t.tps[1]))})`, line, lv, ...(notice ? [] : [`🔒 <b>Move SL to TP1</b> → <code>${fmt(t.tps[0])}</code>`, `Next: TP3 <code>${fmt(t.tps[2])}</code>`])],
     TP3: [`🏆 <b>TP3 HIT: TRADE COMPLETE</b>  (${R(t.r)})`, line, lv, "All targets reached. Trade closed."],
     SL: [`🛑 <b>STOP LOSS HIT</b>  (${R(-1)})`, line, lv, `SL <code>${fmt(t.sl)}</code> was touched. Trade closed.`],
-    BE: [`⚖️ <b>STOPPED AT BREAKEVEN</b>  (0.0R)`, line, lv, "TP1 had hit, price came back to entry. No loss. Trade closed."],
-    TP1STOP: [`✅ <b>STOPPED AT TP1</b>  (${R(t.r)})`, line, lv, "TP2 had hit, price came back to TP1. Profit locked. Trade closed."],
+    BE: [`⚖️ <b>STOPPED AT BREAKEVEN</b>  (0.0R)`, line, lv, "TP1 had hit, price came back to entry. Breakeven before fees. Trade closed."],
+    TP1STOP: [`✅ <b>STOPPED AT TP1</b>  (${R(t.r)})`, line, lv, "TP2 had hit, price came back to TP1. Gain before fees. Trade closed."],
   }[ev.type];
-  return notice + [head, ...body, "", foot].join("\n");
+  const move = priceMoveText(t, ev.price);
+  return notice + [head, ...body, ...(move ? [`📍 Level <code>${fmt(ev.price)}</code>`, move] : []), "", foot].join("\n");
 }
 
 const TITLES = { TP1: "TP1 HIT | SL TO BREAKEVEN", TP2: "TP2 HIT | SL TO TP1", TP3: "TP3 HIT | TRADE COMPLETE", SL: "STOP LOSS HIT", BE: "STOPPED AT BREAKEVEN", TP1STOP: "STOPPED AT TP1" };

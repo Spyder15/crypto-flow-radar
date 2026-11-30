@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventText, normalizeTradeNumbers, track, tradeKey, updateTrackingHealth, watchdog, weekly } from "./track.js";
-import { activeSpyderKeys, recordSpyderHealth, spyderTrack } from "./spyder.js";
+import { eventText, normalizeTradeNumbers, priceMoveText, track, tradeKey, updateTrackingHealth, watchdog, weekly } from "./track.js";
+import { activeSpyderKeys, notifySpyderEntry, recordSpyderHealth, spyderTrack } from "./spyder.js";
 import { closedCandles1m } from "./data.js";
 import { addIdea, ideaTrack } from "./ideas.js";
 
@@ -28,6 +28,37 @@ function candleFeed({ hitAt, missingAt } = {}) {
     return { ok: true, async json() { return { retCode: 0, result: { list: list.reverse() } }; } };
   };
 }
+
+test("reports direction-adjusted unleveraged price moves without claiming net profit", () => {
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 100, sl: 90, tps: [110, 120, 130] };
+  assert.match(eventText(trade, { type: "TP1", price: 110, t: Date.now() }), /Price move: <b>\+10\.00%<\/b>.*before fees/);
+  assert.match(eventText(trade, { type: "SL", price: 90, t: Date.now() }), /Price move: <b>-10\.00%<\/b>/);
+  assert.match(eventText({ ...trade, side: "SHORT", sl: 110, tps: [90, 80, 70] }, { type: "TP1", price: 90, t: Date.now() }), /\+10\.00%/);
+  assert.match(eventText(trade, { type: "BE", price: 100, t: Date.now() }), /Breakeven before fees/);
+  assert.equal(priceMoveText({ ...trade, entry: 0 }, 100), "");
+  assert.equal(priceMoveText(trade, undefined), "");
+});
+
+test("Spyder entry uses compact levels while keeping its experimental warning", async () => {
+  const oldFetch = globalThis.fetch;
+  const candles = Array.from({ length: 100 }, (_, i) => [String(i * 3_600_000), "100", "102", "98", "101", "1", "101"]).reverse();
+  globalThis.fetch = async (url) => String(url).includes("quickchart.io")
+    ? { ok: true, async arrayBuffer() { return new ArrayBuffer(0); } }
+    : { ok: true, async json() { return { retCode: 0, result: { list: candles } }; } };
+  let text;
+  try {
+    const trade = await notifySpyderEntry(
+      { sym: "BTCUSDT", side: "SHORT", entry: 100, sl: 105, tps: [95], riskPct: 5 },
+      { t: 60_000 },
+      async (caption) => { text = caption; return 123; },
+    );
+    assert.equal(trade.msg, 123);
+    assert.match(text, /#BTC · SPYDER SHORT/);
+    assert.match(text, /Entry touched<\/b> <code>100\.00<\/code>.*Stop<\/b> <code>105\.00<\/code>/);
+    assert.match(text, /Target<\/b> <code>95\.000<\/code> \(1R\)/);
+    assert.match(text, /Experimental Spyder strategy.*negative after fees/);
+  } finally { globalThis.fetch = oldFetch; }
+});
 
 test("replays older closed candles and marks recovered trade results as delayed", async () => {
   const now = Math.floor(Date.now() / 60_000) * 60_000;
@@ -170,6 +201,7 @@ test("Spyder tracking recovers and labels an older target", async () => {
     const result = await spyderTrack(env, async (text) => { messages.push(text); });
     assert.deepEqual(result.errors, []);
     assert.match(messages[0], /DELAYED UPDATE/);
+    assert.match(messages[0], /Price move: <b>\+10\.00%<\/b>.*before fees/);
     const closed = JSON.parse(values.get("sp:closed"))[0];
     assert.equal(closed.outcome, "TP");
     assert.equal(closed.closed, now - 19 * 60_000);
