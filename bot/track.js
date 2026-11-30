@@ -1,12 +1,11 @@
 // Trade tracking: KV holds open trades; the minute cron walks closed one-minute candles and posts TP/SL updates.
 import { fmt } from "./chart.js";
-import { isBybitSymbol, klines, closedCandles1m } from "./data.js";
+import { isTelegramTrade, closedCandles1m } from "./data.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 
 // 15m and sub-6/8 signals only came from manual format tests; keep them out of the stats
 export const isLive = (t) => t.tf !== "15m" && t.passed >= 6;
 const DAY = 864e5, MAX_AGE = { "1h": 7 * DAY, "4h": 14 * DAY, "1d": 30 * DAY };
-const TF_MS = { "1h": 3600e3, "4h": 4 * 3600e3, "1d": DAY };
 export const tradeKey = (t) => `o:${t.sym}:${t.tf}:${t.t0}`;
 
 export function normalizeTradeNumbers(trade) {
@@ -86,8 +85,8 @@ export async function loadOpen(env) {
   const out = [];
   for (const key of keys) {
     const stored = await env.TRADES.get(key, "json");
-    if (stored) out.push([key, normalizeTradeNumbers(stored)]);
-    else await removeOpenKey(env, "o:index", "o:", key);
+    if (stored && isTelegramTrade(stored)) out.push([key, normalizeTradeNumbers(stored)]);
+    else if (!stored) await removeOpenKey(env, "o:index", "o:", key);
   }
   return out;
 }
@@ -99,7 +98,7 @@ export async function recordClosed(env, t) {
 }
 
 export async function weekly(env, days = 7, now = Date.now()) {
-  const all = ((await env.TRADES.get("closed", "json")) || []).filter((x) => now - x.closed <= days * DAY && x.r !== null && isLive(x));
+  const all = ((await env.TRADES.get("closed", "json")) || []).filter((x) => isTelegramTrade(x) && now - x.closed <= days * DAY && x.r !== null && isLive(x));
   const open = (await loadOpen(env)).filter(([, t]) => !t.closed && isLive(t)).length;
   const wins = all.filter((x) => x.r > 0.05), loss = all.filter((x) => x.r < -0.05), be = all.length - wins.length - loss.length;
   const tot = all.reduce((a, x) => a + x.r, 0), dec = wins.length + loss.length;
@@ -138,48 +137,10 @@ export async function track(env, notify, maxCalls = 36) {
     if (calls + 2 > maxCalls) break;
     const stored = await env.TRADES.get(key, "json"); calls++;
     if (!stored) { await removeOpenKey(env, "o:index", "o:", key); calls += 2; continue; }
+    if (!isTelegramTrade(stored)) continue;
     let t;
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${key}: ${e.message}`); continue; }
     if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; continue; }
-    if (!isBybitSymbol(t.sym) && !t.sourceReconciled) {
-      if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { errors.push(`${key}: expired legacy trade requires manual history reconciliation`); continue; }
-      if (t.sourceReconcileFailed) { errors.push(`${key}: original-market history is unavailable; stale alerts suppressed`); continue; }
-      const candleMs = TF_MS[t.tf];
-      if (!candleMs) { errors.push(`${key}: unsupported historical timeframe ${t.tf}`); continue; }
-      let raw;
-      try { calls++; raw = await klines(t.sym, t.tf, t.t0); }
-      catch (e) { errors.push(`${key}: historical reconcile: ${e.message}`); continue; }
-      const all = raw.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] }));
-      const expectedStart = Math.floor(t.t0 / candleMs) * candleMs;
-      if (!all.length || all[0].t > expectedStart) {
-        t.sourceReconcileFailed = true;
-        await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++;
-        errors.push(`${key}: original-market history does not cover entry; stale alerts suppressed`);
-        continue;
-      }
-      t.stage = 0; t.hits = []; t.cursor = 0; t.closed = false;
-      delete t.outcome; delete t.r; delete t.closedAt; delete t.pending;
-      const candles = all.filter((c) => c.t >= t.t0 && c.t + candleMs <= now);
-      const events = evaluate(t, candles, candleMs);
-      t.sourceReconciled = true;
-      for (const [i, ev] of events.entries()) {
-        if (now - (ev.t + candleMs) > 5 * 60e3) {
-          console.log("suppressed stale historical trade alert", t.sym, ev.type, new Date(ev.t + candleMs).toISOString());
-          continue;
-        }
-        try { calls += 2; t.msg = (await notify(t, ev, trackInfo(t, events, i))) || t.msg; }
-        catch (e) { errors.push("notify " + e.message); (t.pending = t.pending || []).push(ev); }
-      }
-      if (t.closed) {
-        await recordClosed(env, t); calls += 2;
-        if (t.pending?.length) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; }
-        else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; }
-      } else {
-        t.cursor = candles.length ? candles[candles.length - 1].t : t.cursor;
-        await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++;
-      }
-      continue;
-    }
     if (t.pending?.length) { // alerts that failed to send earlier: retry text-only
       const left = [];
       for (const ev of t.pending) { try { calls++; t.msg = (await notify(t, ev, null)) || t.msg; } catch (e) { errors.push("retry " + e.message); left.push(ev); } }

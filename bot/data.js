@@ -9,6 +9,13 @@ const TICKER_CACHE_MAX_AGE_MS = 60 * 60e3;
 const TICKER_CACHE_TTL_SECONDS = 2 * 60 * 60;
 
 export const isBybitSymbol = (symbol) => /USDT$/i.test(symbol);
+export function isTelegramTrade(trade) {
+  const symbol = trade?.sym ?? trade?.sy;
+  const venue = typeof trade?.venue === "string" ? trade.venue.toLowerCase() : "";
+  const source = typeof trade?.source === "string" ? trade.source.toLowerCase() : "";
+  return typeof symbol === "string" && /^[a-z0-9]+usdt$/i.test(symbol)
+    && !["hyperliquid", "hl"].includes(venue) && !["hyperliquid", "hl"].includes(source);
+}
 export function bybitSymbol(symbol) {
   const base = symbol.replace(/^(?:xyz|para):/i, "").toUpperCase();
   return base.endsWith("USDT") ? base : `${base}USDT`;

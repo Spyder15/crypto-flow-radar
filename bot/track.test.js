@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventText, normalizeTradeNumbers, track, tradeKey, updateTrackingHealth, watchdog } from "./track.js";
-import { recordSpyderHealth, spyderTrack } from "./spyder.js";
+import { eventText, normalizeTradeNumbers, track, tradeKey, updateTrackingHealth, watchdog, weekly } from "./track.js";
+import { activeSpyderKeys, recordSpyderHealth, spyderTrack } from "./spyder.js";
 import { closedCandles1m } from "./data.js";
+import { addIdea, ideaTrack } from "./ideas.js";
 
 function fakeKv(entries) {
   const values = new Map(entries);
@@ -220,12 +221,12 @@ test("keeps an expired Spyder trade open while its pre-expiry history is missing
   } finally { globalThis.fetch = oldFetch; }
 });
 
-test("does not invent an outcome for an expired unreconciled legacy trade", async () => {
+test("keeps an expired Hyperliquid trade untracked without inventing an outcome", async () => {
   const now = Date.now();
   const trade = { sym: "SKY", tf: "1h", side: "SHORT", entry: 10, sl: 11, tps: [9, 8, 7], t0: now - 8 * 86400_000, cursor: 0, stage: 0, passed: 6 };
   const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
   const result = await track(env, async () => assert.fail("must not notify"));
-  assert.match(result.errors[0], /expired legacy trade requires manual history reconciliation/);
+  assert.deepEqual(result.errors, []);
   assert.equal(values.has(key), true);
   assert.equal(values.has("closed"), false);
 });
@@ -251,56 +252,72 @@ test("rejects malformed numeric trade fields instead of hiding corruption", () =
   assert.throws(() => normalizeTradeNumbers({ entry: "not-a-price" }), /Invalid numeric trade field: entry/);
 });
 
-test("reconciles legacy Hyperliquid exits without sending stale alerts", async () => {
+test("does not fetch or send alerts for legacy Hyperliquid open trades", async () => {
   const now = Date.now();
-  const candleMs = 4 * 60 * 60e3;
-  const t0 = Math.floor((now - 12 * 60 * 60e3) / candleMs) * candleMs;
-  const trade = {
-    sym: "SKY", tf: "4h", side: "SHORT", entry: 10, sl: 11,
-    tps: [9, 8, 7], t0, stage: 0, passed: 6, cursor: 0,
-  };
-  const key = tradeKey(trade);
-  const values = new Map([
-    ["o:index", JSON.stringify([key])],
-    [key, JSON.stringify(trade)],
-    ["closed", JSON.stringify([])],
+  const trade = { sym: "SKY", tf: "4h", side: "SHORT", t0: now, passed: 6, pending: [{ type: "SL" }] };
+  const spyder = { sym: "BTCUSDT", venue: "hyperliquid", t0: now, cursor: now };
+  const key = tradeKey(trade), spKey = `sp:o:hl/BTCUSDT:${now}`;
+  const { env, values } = fakeKv([
+    ["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)],
+    ["sp:o:index", JSON.stringify([spKey])], [spKey, JSON.stringify(spyder)],
   ]);
-  const env = {
-    TRADES: {
-      async get(k, type) {
-        const value = values.get(k);
-        return value == null ? null : type === "json" ? JSON.parse(value) : value;
-      },
-      async put(k, value) { values.set(k, value); },
-      async delete(k) { values.delete(k); },
-    },
-  };
   const originalFetch = globalThis.fetch;
-  let notifications = 0;
-  globalThis.fetch = async (url, init) => {
-    assert.equal(String(url), "https://api.hyperliquid.xyz/info");
-    const body = JSON.parse(init.body);
-    assert.equal(body.req.coin, "SKY");
-    return {
-      ok: true,
-      async json() {
-        return [
-          { t: t0, o: "10", h: "10.5", l: "8.9", c: "9", v: "1" },
-          { t: t0 + candleMs, o: "9", h: "10.1", l: "8.8", c: "10", v: "1" },
-        ];
-      },
-    };
-  };
+  globalThis.fetch = async () => assert.fail("must not fetch disabled venue");
   try {
-    await track(env, async () => { notifications++; });
-    const closed = JSON.parse(values.get("closed"));
-    assert.equal(notifications, 0);
-    assert.equal(closed.length, 1);
-    assert.equal(closed[0].outcome, "BE");
-    assert.equal(closed[0].r, 0);
-    assert.equal(closed[0].closed, t0 + 2 * candleMs);
-    assert.equal(values.has(key), false);
+    assert.deepEqual((await track(env, async () => assert.fail("must not notify"))).errors, []);
+    assert.deepEqual((await spyderTrack(env, async () => assert.fail("must not notify"))).errors, []);
+    assert.equal(values.get(key), JSON.stringify(trade));
+    assert.equal(values.get(spKey), JSON.stringify(spyder));
+    assert.equal(values.has("closed"), false);
+    assert.equal(values.has("sp:closed"), false);
+    assert.deepEqual((await activeSpyderKeys(env)).keys, []);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("ignores Hyperliquid radar ideas without changing their saved records", async () => {
+  const idea = { sy: "para:TTWO", long: true, t0: Date.now() };
+  const { env, values } = fakeKv([["ideas_open", JSON.stringify([idea])]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => assert.fail("must not fetch disabled venue");
+  try {
+    await addIdea(env, { sy: "xyz:TSM" });
+    assert.deepEqual(await ideaTrack(env, async () => assert.fail("must not notify")), { open: 0, closed: 0 });
+    assert.deepEqual(JSON.parse(values.get("ideas_open")), [idea]);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("keeps Bybit radar results active when Hyperliquid ideas are paused", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const paused = { sy: "para:TTWO", long: true, t0: now - 60_000 };
+  const bybit = { sy: "BTCUSDT", long: true, entry: 10, sl: 9, t1: 11, t0: now - 60_000 };
+  const { env, values } = fakeKv([["ideas_open", JSON.stringify([paused, bybit])]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(new URL(url).searchParams.get("symbol"), "BTCUSDT");
+    return { ok: true, async json() { return { retCode: 0, result: { list: [[String(now), "10", "11.1", "9.5", "10.5"]] } }; } };
+  };
+  let message = "";
+  try {
+    assert.deepEqual(await ideaTrack(env, async (text) => { message = text; }), { open: 0, closed: 1 });
+    assert.match(message, /LONG BTC/);
+    assert.deepEqual(JSON.parse(values.get("ideas_open")), [paused]);
+    assert.equal(JSON.parse(values.get("ideas_closed"))[0].sy, "BTCUSDT");
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("excludes paused and historical Hyperliquid trades from Telegram summaries", async () => {
+  const now = Date.now(), paused = { sym: "SKY", tf: "1h", passed: 6, t0: now };
+  const { env } = fakeKv([
+    ["o:index", JSON.stringify([tradeKey(paused)])], [tradeKey(paused), JSON.stringify(paused)],
+    ["closed", JSON.stringify([
+      { sym: "SKY", tf: "1h", passed: 6, closed: now, r: 5, side: "LONG", outcome: "TP3" },
+      { sym: "BTCUSDT", tf: "1h", passed: 6, closed: now, r: -1, side: "LONG", outcome: "SL" },
+    ])],
+  ]);
+  const summary = await weekly(env, 1, now);
+  assert.match(summary, /Closed trades: <b>1<\/b>   Open: <b>0<\/b>/);
+  assert.match(summary, /BTC/);
+  assert.doesNotMatch(summary, /SKY/);
 });

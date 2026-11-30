@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bybitSymbol, klines1m, openInterest, tickersWithCache } from "./data.js";
+import { bybitSymbol, isTelegramTrade, klines1m, openInterest, tickersWithCache } from "./data.js";
+
+test("allows only unprefixed Bybit-style Telegram markets", () => {
+  assert.equal(isTelegramTrade({ sym: "BTCUSDT" }), true);
+  assert.equal(isTelegramTrade({ sy: "BTCUSDT", venue: "bybit" }), true);
+  assert.equal(isTelegramTrade({ sym: "BTCUSDT", venue: "hyperliquid" }), false);
+  assert.equal(isTelegramTrade({ sym: "BTCUSDT", source: "hl" }), false);
+  assert.equal(isTelegramTrade({ sym: "xyz:BTCUSDT" }), false);
+  assert.equal(isTelegramTrade({ sym: "para:TTWO" }), false);
+  assert.equal(isTelegramTrade({ sym: "SKY" }), false);
+});
 
 test("uses the Bybit proxy for one-minute candles and preserves symbol and start", async () => {
   const originalFetch = globalThis.fetch;

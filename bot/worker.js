@@ -4,8 +4,8 @@ import { whaleWatch } from "./whalewatch.js";
 import { ideaTrack, ideaStats } from "./ideas.js";
 import { TF_MS, CHECKS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
 import { renderChart, fmt } from "./chart.js";
-import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, recordSpyderHealth, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
-import { tickersWithCache, klines, openInterest } from "./data.js";
+import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, recordSpyderHealth, activeSpyderKeys, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
+import { tickersWithCache, klines, openInterest, isTelegramTrade } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
 import { monitorEntries, queueEntry } from "./entry-monitor.js";
 
@@ -106,11 +106,12 @@ async function handleTweetWebhook(req, env) {
 const send = (env, s, chart) => tg(env, caption(s, env), chart);
 
 async function activatePendingEntry(env, candidate, candle) {
+  if (!isTelegramTrade(candidate)) return false;
   const day = new Date().toISOString().slice(0, 10);
   if (candidate.strategy === "spyder") {
     const count = +(await env.TRADES.get("sp:d:" + day)) || 0;
     if (count >= SPYDER_MAX_DAY) return false;
-    const keys = await openKeys(env, "sp:o:index", "sp:o:");
+    const { keys } = await activeSpyderKeys(env);
     if (keys.length >= SPYDER_MAX_OPEN || keys.some((key) => key.startsWith(`sp:o:${candidate.sym}:`))) return false;
     const trade = await notifySpyderEntry(candidate, candle, (text, reply, chart) => tg(env, text, chart, reply));
     const key = `sp:o:${trade.sym}:${trade.t0}`;
@@ -123,7 +124,9 @@ async function activatePendingEntry(env, candidate, candle) {
   const count = +(await env.TRADES.get("d:" + day)) || 0;
   if (count >= (+env.MAX_DAY || 12)) return false;
   const keys = await openKeys(env, "o:index", "o:");
-  if (keys.some((key) => key.startsWith(`o:${candidate.sym}:`))) return false;
+  for (const key of keys.filter((key) => key.startsWith(`o:${candidate.sym}:`))) {
+    if (isTelegramTrade(await env.TRADES.get(key, "json"))) return false;
+  }
   const signal = { ...candidate, entryTouched: true };
   let chart = null;
   try {
@@ -153,7 +156,8 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
   const list = wanted.length ? wanted.map((symbol) => ({ symbol })).slice(batch * size, (batch + 1) * size) : tk.filter((t) => !SKIP.test(t.symbol.replace(/USDT$/, "")) && t.vol > 0).sort((a, b) => b.vol - a.vol).slice(batch * size, (batch + 1) * size);
   if (batch === 4) (env.INCLUDE || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean).forEach((symbol) => list.push({ symbol })); // extra symbols ride in the last batch
   const sent = [], errors = []; let calls = 1; // free plan: max 50 subrequests per run
-  for (const t of list) {
+  const allowedList = list.filter((t) => isTelegramTrade({ sym: t.symbol }));
+  for (const t of allowedList) {
     let k; calls++; try { k = await klines(t.symbol, tf); } catch (e) { errors.push(e.message); continue; }
     const r = buildRow(t.symbol, k, fund[t.symbol] ?? null); if (!r) continue;
     if (tf === "1h" && !test && env.TRADES && calls + 14 <= 48) { try { calls += await spyderCheck(env, t.symbol, r.d); } catch (e) { errors.push("spyder " + e.message); } } // experimental Spyder strategy on the same 1H candles
@@ -171,7 +175,10 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
       if (test && sent.length >= 2) break; // test mode: at most 2 samples
       if (env.TRADES && !test && (await env.TRADES.get(seen))) continue; // already posted for this candle
       if (env.TRADES && !test) {
-        if ((await openKeys(env, "o:index", "o:")).some((key) => key.startsWith(`o:${s.sym}:`))) { errors.push(s.sym + " skipped: trade already open"); continue; }
+        const matches = (await openKeys(env, "o:index", "o:")).filter((key) => key.startsWith(`o:${s.sym}:`));
+        let alreadyOpen = false;
+        for (const key of matches) if (isTelegramTrade(await env.TRADES.get(key, "json"))) { alreadyOpen = true; break; }
+        if (alreadyOpen) { errors.push(s.sym + " skipped: trade already open"); continue; }
       }
       if (test) {
         calls += 2; let chart = null; try { chart = await renderChart(r, s); } catch (e) { console.log("chart failed", e.message); }
@@ -198,7 +205,7 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
     }
   }
   console.log("sent", sent, "errors", errors);
-  return { batch, scanned: list.length, sent, errors: errors.slice(0, 5) };
+  return { batch, scanned: allowedList.length, sent, errors: errors.slice(0, 5) };
 }
 
 async function notifyUpdate(env, t, ev, info) {

@@ -1,4 +1,4 @@
-import { closedCandles1m } from "./data.js";
+import { closedCandles1m, isTelegramTrade } from "./data.js";
 
 const MINUTE = 60e3;
 const INDEX_PREFIX = "entry:index:";
@@ -32,6 +32,7 @@ export function resolveEntry(s, candles, now = Date.now()) {
 }
 
 export async function queueEntry(env, candidate) {
+  if (!isTelegramTrade(candidate)) return false;
   const idx = indexKey(candidate.tf);
   const keys = (await env.TRADES.get(idx, "json")) || [];
   const id = `entry:${candidate.strategy || "main"}:${candidate.sym}:${candidate.tf}:${candidate.signalT0}`;
@@ -70,6 +71,11 @@ export async function monitorEntries(env, notify, now = Date.now(), maxChecks = 
         await env.TRADES.put(idx, JSON.stringify(current.filter((k) => k !== key)));
       }
       result.calls += 3;
+      continue;
+    }
+    if (!isTelegramTrade(entry)) {
+      await removeEntry(env, entry); result.calls += 3;
+      result.cancelled.push(`${entry.sym} (venue-disabled)`);
       continue;
     }
     const candles = []; let next = entry.watchFrom, complete = false, failed = false;

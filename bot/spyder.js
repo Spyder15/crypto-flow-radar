@@ -1,6 +1,6 @@
 // Spyder Strategy, experimental and paper-tracked, running inside the main worker (free plan allows only 5 crons per account).
 // Signals are checked on the 1H candles the main scan already fetched (no extra data calls). State lives in the TRADES KV under the "sp:" prefix.
-import { klines, closedCandles1m } from "./data.js";
+import { klines, closedCandles1m, isTelegramTrade } from "./data.js";
 import { renderChart } from "./chart.js";
 import { spyderSignal, evaluate } from "./spyder-strategy.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
@@ -26,13 +26,24 @@ const eventText = (t, ev) => delayedNotice(t.cursor) + [
 const chartSig = (t, track) => ({ sym: t.sym, side: t.side, tf: "1h", kind: "BODY SWEEP", entry: t.entry, sl: t.sl, tps: [t.tp, t.tp, t.tp], single: true, rr: t.rr, passed: 0, track });
 async function chartFor(d, t, track) { try { return await renderChart({ d }, chartSig(t, track)); } catch (e) { console.log("spyder chart failed", e.message); return null; } }
 
+export async function activeSpyderKeys(env) {
+  const keys = await openKeys(env, "sp:o:index", "sp:o:");
+  const active = [];
+  for (const key of keys) {
+    const stored = await env.TRADES.get(key, "json");
+    if (isTelegramTrade(stored)) active.push(key);
+  }
+  return { keys: active, calls: keys.length + 1 };
+}
+
 // d = closed 1H candles of one coin (oldest first). Returns the estimated KV subrequests used.
 export async function spyderCheck(env, sym, d) {
+  if (!isTelegramTrade({ sym })) return 0;
   const s = spyderSignal(d); if (!s) return 0;
   const seen = `sp:s:${sym}:${s.t}`; let calls = 1;
   if (await env.TRADES.get(seen)) return calls;
-  const keys = await openKeys(env, "sp:o:index", "sp:o:");
-  calls++; if (keys.some((key) => key.startsWith(`sp:o:${sym}:`))) return calls;
+  const active = await activeSpyderKeys(env), keys = active.keys;
+  calls += active.calls; if (keys.some((key) => key.startsWith(`sp:o:${sym}:`))) return calls;
   const risk = Math.abs(s.entry - s.sl), t = { sym, tf: "1h", side: s.side, entry: s.entry, sl: s.sl, rr: RR, tp: s.side === "LONG" ? s.entry + RR * risk : s.entry - RR * risk, riskPct: (risk / s.entry) * 100, t0: s.t + HOUR, cursor: 0 };
   const expiresAt = s.t + 2 * HOUR;
   if (await queueEntry(env, {
@@ -57,6 +68,7 @@ export async function spyderTrack(env, send, maxCalls = 20) {
     if (calls + 2 > maxCalls) { checkedAll = false; break; }
     const stored = await env.TRADES.get(name, "json"); calls++;
     if (!stored) { await removeOpenKey(env, "sp:o:index", "sp:o:", name); continue; }
+    if (!isTelegramTrade(stored)) continue;
     let t;
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${name}: ${e.message}`); continue; }
     if (!(t.cursor > 0)) { errors.push(`${name}: missing verified tracking cursor`); continue; }

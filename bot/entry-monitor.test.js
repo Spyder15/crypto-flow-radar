@@ -79,6 +79,26 @@ test("removes expired queue keys from the correct timeframe index", async () => 
   assert.deepEqual(JSON.parse(values.get("entry:index:1h")), []);
 });
 
+test("rejects new Hyperliquid entries and removes existing pending ones without fetching prices", async () => {
+  const key = "p:entry:spyder:para:TTWO:1h:1";
+  const entry = signal({ key, tf: "1h", sym: "para:TTWO", expiresAt: Date.now() + 60_000 });
+  const values = new Map([["entry:index:1h", JSON.stringify([key])], [key, JSON.stringify(entry)]]);
+  const env = { TRADES: {
+    async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { values.set(k, v); },
+    async delete(k) { values.delete(k); },
+  } };
+  assert.equal(await queueEntry(env, entry), false);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => assert.fail("must not fetch disabled venue");
+  try {
+    const result = await monitorEntries(env, async () => assert.fail("must not notify"));
+    assert.deepEqual(result.cancelled, ["para:TTWO (venue-disabled)"]);
+    assert.equal(values.has(key), false);
+    assert.deepEqual(JSON.parse(values.get("entry:index:1h")), []);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
 test("checks older pending-entry history before triggering a fresh touch", async () => {
   const now = Math.floor(Date.now() / 60_000) * 60_000;
   const key = "p:entry:main:BTCUSDT:1h:1";
