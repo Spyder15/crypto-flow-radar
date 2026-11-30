@@ -80,7 +80,7 @@ export async function spyderTrack(env, send, maxCalls = 20) {
 
 async function record(env, t) {
   const list = (await env.TRADES.get("sp:closed", "json")) || [];
-  list.push({ sym: t.sym, side: t.side, outcome: t.outcome, r: t.r, opened: t.t0, closed: Date.now(), msg: t.msg });
+  list.push({ sym: t.sym, side: t.side, outcome: t.outcome, r: t.r, opened: t.t0, closed: t.closed ? t.cursor + 60e3 : Date.now(), msg: t.msg });
   await env.TRADES.put("sp:closed", JSON.stringify(list.slice(-300)));
 }
 

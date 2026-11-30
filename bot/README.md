@@ -21,7 +21,7 @@ Data comes from the Bybit public API (`bot/data.js`), because Binance returns HT
 
 Ticker and candle requests first use the project's Bybit market-data proxy (`meme-token/bybit-proxy/`), then direct Bybit hosts if the proxy fails. The proxy is a separate Worker and caches successful responses for up to 15 seconds. Open interest remains direct Bybit; proxy or upstream outages can still interrupt alerts.
 
-Open-trade tracking replays closed one-minute candles from the last saved cursor in pages of up to 1,000. Missing or invalid candles stop that trade's tracking rather than silently skipping history. Updates recovered more than five minutes late are marked as delayed historical results. This cannot recover previously closed or expired trades or gaps already passed by an old saved cursor. Legacy Hyperliquid source reconciliation separately suppresses stale alerts.
+Open-trade tracking replays closed one-minute candles from the last saved cursor in pages of up to 1,000 for Bybit or 500 for Hyperliquid. Missing or invalid candles stop that trade's tracking rather than silently skipping history. Updates recovered more than five minutes late are marked as delayed historical results. This cannot recover previously closed or expired trades or gaps already passed by an old saved cursor. Legacy Hyperliquid source reconciliation separately suppresses stale alerts.
 
 Pending entries are checked from their original watch time in bounded pages, so an earlier exit or stale touch is not overlooked after an outage. An incomplete history or exhausted request budget prevents activation until the history can be verified.
 

@@ -131,7 +131,8 @@ export async function closedCandles1m(symbol, start, now = Date.now()) {
   const first = Math.ceil(start / minute) * minute;
   const latest = Math.floor(now / minute) * minute - minute;
   if (first > latest) return { candles: [], complete: true };
-  const last = Math.min(latest, first + 999 * minute);
+  const pageSize = isBybitSymbol(symbol) ? 1000 : 500;
+  const last = Math.min(latest, first + (pageSize - 1) * minute);
   const candles = await klines1m(symbol, first, last);
   const expected = (last - first) / minute + 1;
   if (candles.length !== expected || candles.some((c, i) =>

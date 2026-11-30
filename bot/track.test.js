@@ -76,6 +76,25 @@ test("limits history to an ordered page and excludes the forming candle", async 
   } finally { globalThis.fetch = oldFetch; }
 });
 
+test("uses a 500-candle page for Hyperliquid history", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000, first = now - 700 * 60_000;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), "https://api.hyperliquid.xyz/info");
+    const req = JSON.parse(init.body).req;
+    assert.equal(req.coin, "para:TTWO");
+    assert.equal(req.endTime - req.startTime, 499 * 60_000);
+    const rows = [];
+    for (let t = req.startTime; t <= req.endTime; t += 60_000) rows.push({ t, o: "10", h: "11", l: "9", c: "10", v: "1" });
+    return { ok: true, async json() { return rows; } };
+  };
+  try {
+    const page = await closedCandles1m("para:TTWO", first, now);
+    assert.equal(page.candles.length, 500);
+    assert.equal(page.complete, false);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
 test("persists a long recovery page and continues from it on the next run", async () => {
   const now = Math.floor(Date.now() / 60_000) * 60_000;
   const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 1201 * 60_000, cursor: now - 1201 * 60_000, stage: 0, passed: 6 };
@@ -112,7 +131,9 @@ test("Spyder tracking recovers and labels an older target", async () => {
     const result = await spyderTrack(env, async (text) => { messages.push(text); });
     assert.deepEqual(result.errors, []);
     assert.match(messages[0], /DELAYED UPDATE/);
-    assert.equal(JSON.parse(values.get("sp:closed"))[0].outcome, "TP");
+    const closed = JSON.parse(values.get("sp:closed"))[0];
+    assert.equal(closed.outcome, "TP");
+    assert.equal(closed.closed, now - 19 * 60_000);
   } finally { globalThis.fetch = oldFetch; }
 });
 
