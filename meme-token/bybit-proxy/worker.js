@@ -4,7 +4,7 @@ const HOSTS = ["https://api.bybit.com", "https://api.bytick.com", "https://api.b
 export default {
   async fetch(req) {
     const u = new URL(req.url);
-    if (req.method !== "GET" || !/^\/v5\/market\/(tickers|kline)$/.test(u.pathname)) return new Response("{}", { status: 404 });
+    if (req.method !== "GET" || !/^\/v5\/market\/(tickers|kline|instruments-info)$/.test(u.pathname)) return new Response("{}", { status: 404 });
     let status = 502;
     for (const h of HOSTS) {
       try {

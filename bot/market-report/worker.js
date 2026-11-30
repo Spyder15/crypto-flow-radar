@@ -1,6 +1,6 @@
 import Lib from "../../smc-screener/lib.js";
 import { fmt } from "../chart.js";
-import { klines, tickers } from "../data.js";
+import { klines, linearInstruments, tickers } from "../data.js";
 
 const FOUR_HOURS = 4 * 60 * 60e3;
 const PINNED = ["ETHUSDT", "SOLUSDT", "BNBUSDT", "SUIUSDT"];
@@ -9,9 +9,16 @@ const TTL = 2 * 86400;
 const manifestKey = (close) => `market-report:manifest:${close}`;
 const sentKey = (close, type) => `market-report:sent:${close}:${type}`;
 
-export function selectAltcoins(rows) {
+export function selectAltcoins(rows, instruments) {
+  const cryptoSymbols = new Set(instruments.filter((x) =>
+    x.status === "Trading" && x.contractType === "LinearPerpetual"
+    && x.quoteCoin === "USDT" && x.settleCoin === "USDT"
+    && (x.symbolType === "" || x.symbolType === "innovation")
+    && !x.underlyingTicker && !x.marketRegion
+  ).map((x) => x.symbol));
   const eligible = rows.filter((x) => /^[A-Z0-9]+USDT$/.test(x.symbol)
-    && !EXCLUDED.test(x.symbol.slice(0, -4)) && Number.isFinite(x.vol) && x.vol > 0);
+    && cryptoSymbols.has(x.symbol) && !EXCLUDED.test(x.symbol.slice(0, -4))
+    && Number.isFinite(x.vol) && x.vol > 0);
   const available = new Set(eligible.map((x) => x.symbol));
   const top = eligible.slice().sort((a, b) => b.vol - a.vol).slice(0, 20).map((x) => x.symbol);
   return [...new Set([...PINNED.filter((x) => available.has(x)), ...top])];
@@ -127,9 +134,11 @@ async function publishCoin(env, credentials, symbol, close) {
   return "sent";
 }
 
-export function marketCapCaption(data, now = Date.now()) {
-  const total = data?.total_market_cap?.usd, dominance = data?.market_cap_percentage?.btc, updated = data?.updated_at * 1000;
-  if (!(total > 0) || !Number.isFinite(dominance) || dominance < 0 || dominance > 100
+export function marketCapCaption(data, now = Date.now(), source = "CoinGecko") {
+  const total = source === "CoinPaprika" ? data?.market_cap_usd : data?.total_market_cap?.usd;
+  const dominance = source === "CoinPaprika" ? data?.bitcoin_dominance_percentage : data?.market_cap_percentage?.btc;
+  const updated = (source === "CoinPaprika" ? data?.last_updated : data?.updated_at) * 1000;
+  if (!Number.isFinite(total) || !(total > 0) || !Number.isFinite(dominance) || dominance < 0 || dominance > 100
     || !Number.isFinite(updated) || updated > now + 5 * 60e3 || now - updated > 2 * 60 * 60e3) throw new Error("Missing or stale global market data");
   const dollars = (x) => "$" + (x / 1e12).toFixed(3) + "T";
   return [
@@ -138,7 +147,7 @@ export function marketCapCaption(data, now = Date.now()) {
     `Crypto excluding BTC: <b>${dollars(total * (1 - dominance / 100))}</b>`,
     `BTC dominance: <b>${dominance.toFixed(2)}%</b>`,
     `Source updated: ${new Date(updated).toISOString().replace(".000Z", " UTC")}`,
-    "", "<i>Source: CoinGecko. Ex-BTC includes stablecoins; snapshot only, not a chart or financial advice.</i>",
+    "", `<i>Source: ${source}. Ex-BTC includes stablecoins; snapshot only, not a chart or financial advice.</i>`,
     "<b>— SPYDER Flow Radar</b>",
   ].join("\n");
 }
@@ -146,10 +155,17 @@ export function marketCapCaption(data, now = Date.now()) {
 async function publishMarketCap(env, credentials, close) {
   const key = sentKey(close, "global");
   if (await env.TRADES.get(key)) return "already sent";
-  const response = await fetch("https://api.coingecko.com/api/v3/global");
-  if (!response.ok) throw new Error(`CoinGecko HTTP ${response.status}`);
-  const body = await response.json();
-  await sendText(credentials, marketCapCaption(body.data));
+  let caption;
+  try {
+    const response = await fetch("https://api.coingecko.com/api/v3/global");
+    if (!response.ok) throw new Error("CoinGecko unavailable");
+    caption = marketCapCaption((await response.json()).data);
+  } catch {
+    const response = await fetch("https://api.coinpaprika.com/v1/global");
+    if (!response.ok) throw new Error(`CoinPaprika HTTP ${response.status}`);
+    caption = marketCapCaption(await response.json(), Date.now(), "CoinPaprika");
+  }
+  await sendText(credentials, caption);
   await env.TRADES.put(key, "1", { expirationTtl: TTL });
   return "sent";
 }
@@ -158,7 +174,8 @@ async function makeManifest(env, close) {
   const key = manifestKey(close);
   const previous = await env.TRADES.get(key, "json");
   if (previous) return previous;
-  const symbols = selectAltcoins(await tickers());
+  const [rows, instruments] = await Promise.all([tickers(), linearInstruments()]);
+  const symbols = selectAltcoins(rows, instruments);
   if (symbols.length < 20) throw new Error("Not enough Bybit altcoin tickers");
   const manifest = { close, symbols };
   await env.TRADES.put(key, JSON.stringify(manifest), { expirationTtl: TTL });

@@ -19,6 +19,10 @@ function fakeKv() {
     async put(key, value) { values.set(key, value); } };
 }
 
+function instrument(symbol, overrides = {}) {
+  return { symbol, status: "Trading", contractType: "LinearPerpetual", quoteCoin: "USDT", settleCoin: "USDT", symbolType: "", ...overrides };
+}
+
 test("schedules report batches and one retry after each 4H close", () => {
   assert.equal(marketReportSchedule(close + 5 * 60e3), null);
   assert.deepEqual(marketReportSchedule(close + 6 * 60e3), { close, batch: -1 });
@@ -32,12 +36,20 @@ test("schedules report batches and one retry after each 4H close", () => {
 test("selects top Bybit altcoin turnover and includes requested available coins once", () => {
   const rows = Array.from({ length: 25 }, (_, i) => ({ symbol: `COIN${i}USDT`, vol: 1000 - i }));
   rows.push(...["ETH", "SOL", "BNB", "SUI"].map((s) => ({ symbol: s + "USDT", vol: 10 })));
-  rows.push({ symbol: "BTCUSDT", vol: 9000 }, { symbol: "USDCUSDT", vol: 8000 });
-  const chosen = selectAltcoins(rows);
+  rows.push({ symbol: "BTCUSDT", vol: 9000 }, { symbol: "USDCUSDT", vol: 8000 },
+    ...["QQQ", "SKHY", "NEW", "UNKNOWN", "FUTURE"].map((s) => ({ symbol: s + "USDT", vol: 7000 })));
+  const metadata = rows.map((row) => instrument(row.symbol));
+  Object.assign(metadata.find((x) => x.symbol === "QQQUSDT"), { symbolType: "ETF", underlyingTicker: "QQQ" });
+  Object.assign(metadata.find((x) => x.symbol === "SKHYUSDT"), { symbolType: "stock", underlyingTicker: "SKHY" });
+  Object.assign(metadata.find((x) => x.symbol === "NEWUSDT"), { symbolType: "new-unknown-type" });
+  delete metadata.find((x) => x.symbol === "UNKNOWNUSDT").symbolType;
+  Object.assign(metadata.find((x) => x.symbol === "FUTUREUSDT"), { contractType: "LinearFutures" });
+  const chosen = selectAltcoins(rows, metadata);
   assert.equal(chosen.length, 24);
   assert.equal(new Set(chosen).size, chosen.length);
   for (const sym of ["ETHUSDT", "SOLUSDT", "BNBUSDT", "SUIUSDT", "COIN0USDT", "COIN19USDT"]) assert.ok(chosen.includes(sym));
-  assert.ok(!chosen.includes("BTCUSDT") && !chosen.includes("USDCUSDT") && !chosen.includes("COIN20USDT"));
+  for (const sym of ["BTCUSDT", "USDCUSDT", "COIN20USDT", "QQQUSDT", "SKHYUSDT", "NEWUSDT", "UNKNOWNUSDT", "FUTUREUSDT"]) assert.ok(!chosen.includes(sym));
+  assert.ok(selectAltcoins(rows, []).length === 0);
 });
 
 test("uses contiguous closed candles and marks prior 20-bar range without making a trade signal", () => {
@@ -68,6 +80,10 @@ test("market cap reports a sourced, fresh snapshot and excludes BTC explicitly",
   assert.match(text, /CoinGecko.*includes stablecoins/);
   assert.throws(() => marketCapCaption({ ...input, updated_at: (now - 3 * 60 * 60e3) / 1000 }, now), /stale/);
   assert.throws(() => marketCapCaption({ ...input, market_cap_percentage: { btc: 101 } }, now), /stale/);
+  const paprika = { market_cap_usd: 2e12, bitcoin_dominance_percentage: 60, last_updated: now / 1000 };
+  assert.match(marketCapCaption(paprika, now, "CoinPaprika"), /Source: CoinPaprika/);
+  assert.throws(() => marketCapCaption({ ...paprika, last_updated: (now - 3 * 60 * 60e3) / 1000 }, now, "CoinPaprika"), /stale/);
+  assert.throws(() => marketCapCaption({ ...paprika, market_cap_usd: Infinity }, now, "CoinPaprika"), /stale/);
 });
 
 test("publishes BTC, market-cap and selected altcoin charts once per closed candle", async () => {
@@ -76,6 +92,7 @@ test("publishes BTC, market-cap and selected altcoin charts once per closed cand
   rows.push(...["ETH", "SOL", "BNB", "SUI"].map((s) => ({ symbol: s + "USDT", turnover24h: "10", fundingRate: "" })));
   globalThis.fetch = async (url, init) => {
     url = String(url);
+    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: rows.map((x) => instrument(x.symbol)), nextPageCursor: "" } }; } };
     if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: rows } }; } };
     if (url.includes("/market/kline")) return { ok: true, async json() { return { retCode: 0, result: { list: candles().reverse() } }; } };
     if (url.includes("quickchart.io")) return { ok: true, async arrayBuffer() { return new ArrayBuffer(1); } };
@@ -104,6 +121,7 @@ test("retries failed reports without reposting successful ones or logging the to
   console.error = (...args) => logs.push(args.join(" "));
   globalThis.fetch = async (url) => {
     url = String(url);
+    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: rows.map((x) => instrument(x.symbol)), nextPageCursor: "" } }; } };
     if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: rows } }; } };
     if (url.includes("/market/kline")) return { ok: true, async json() { return { retCode: 0, result: { list: candles().reverse() } }; } };
     if (url.includes("quickchart.io")) return { ok: true, async arrayBuffer() { return new ArrayBuffer(1); } };
@@ -122,5 +140,53 @@ test("retries failed reports without reposting successful ones or logging the to
     assert.equal(messages, 2);
     assert.ok(logs.some((entry) => entry.includes("[redacted]")));
     assert.ok(logs.every((entry) => !entry.includes(credentials.token)));
+  } finally { globalThis.fetch = oldFetch; console.error = oldError; }
+});
+
+test("falls back to fresh CoinPaprika data without duplicating successful snapshots", async () => {
+  const kv = fakeKv(), oldFetch = globalThis.fetch, messages = [];
+  globalThis.fetch = async (url, init) => {
+    url = String(url);
+    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: [], nextPageCursor: "" } }; } };
+    if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: [] } }; } };
+    if (url.includes("/market/kline")) return { ok: false, status: 503 };
+    if (url.includes("coingecko.com")) return { ok: false, status: 429 };
+    if (url.includes("coinpaprika.com")) return { ok: true, async json() { return { market_cap_usd: 2e12, bitcoin_dominance_percentage: 60, last_updated: Date.now() / 1000 }; } };
+    if (url.endsWith("/sendMessage")) {
+      messages.push(JSON.parse(init.body).text);
+      return { ok: true, async json() { return { ok: true }; } };
+    }
+    throw new Error("unexpected request");
+  };
+  const oldError = console.error;
+  console.error = () => {};
+  try {
+    const env = { TRADES: kv }, credentials = { token: "test", chat: "test" };
+    assert.deepEqual((await runReport(env, credentials, close, -1)).sent, ["global"]);
+    assert.match(messages[0], /Source: CoinPaprika/);
+    await runReport(env, credentials, close, -1);
+    assert.equal(messages.length, 1);
+  } finally { globalThis.fetch = oldFetch; console.error = oldError; }
+});
+
+test("skips the snapshot if both providers return stale data", async () => {
+  const kv = fakeKv(), oldFetch = globalThis.fetch, oldError = console.error;
+  let telegramCalls = 0;
+  globalThis.fetch = async (url) => {
+    url = String(url);
+    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: [], nextPageCursor: "" } }; } };
+    if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: [] } }; } };
+    if (url.includes("/market/kline")) return { ok: false, status: 503 };
+    if (url.includes("coingecko.com")) return { ok: true, async json() { return { data: { total_market_cap: { usd: 2e12 }, market_cap_percentage: { btc: 60 }, updated_at: 1 } }; } };
+    if (url.includes("coinpaprika.com")) return { ok: true, async json() { return { market_cap_usd: 2e12, bitcoin_dominance_percentage: 60, last_updated: 1 }; } };
+    if (url.includes("api.telegram.org")) telegramCalls++;
+    throw new Error("unexpected request");
+  };
+  console.error = () => {};
+  try {
+    const result = await runReport({ TRADES: kv }, { token: "test", chat: "test" }, close, -1);
+    assert.ok(result.errors.includes("global"));
+    assert.equal(telegramCalls, 0);
+    assert.equal(await kv.get(`market-report:sent:${close}:global`), null);
   } finally { globalThis.fetch = oldFetch; console.error = oldError; }
 });

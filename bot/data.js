@@ -32,7 +32,7 @@ async function hyperliquidKlines(symbol, interval, start, end = Date.now()) {
 
 async function get(path) {
   let last = "";
-  const hosts = /^\/v5\/market\/(?:tickers|kline)\?/.test(path) ? [PROXY, ...HOSTS] : HOSTS;
+  const hosts = /^\/v5\/market\/(?:tickers|kline|instruments-info)\?/.test(path) ? [PROXY, ...HOSTS] : HOSTS;
   for (let round = 0; round < 1; round++) { // one pass only: every failed host costs a subrequest (free plan limit 50 per run)
     for (const h of hosts) {
       try {
@@ -53,6 +53,21 @@ async function get(path) {
 export async function tickers() {
   const res = await get("/v5/market/tickers?category=linear");
   return res.list.filter((t) => t.symbol.endsWith("USDT")).map((t) => ({ symbol: t.symbol, vol: +t.turnover24h, fund: t.fundingRate === "" ? null : +t.fundingRate * 100 }));
+}
+
+export async function linearInstruments() {
+  const instruments = [];
+  let cursor = "";
+  const seen = new Set();
+  do {
+    const result = await get(`/v5/market/instruments-info?category=linear&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    if (!Array.isArray(result.list) || typeof result.nextPageCursor !== "string") throw new Error("Invalid Bybit instrument data");
+    instruments.push(...result.list);
+    cursor = result.nextPageCursor;
+    if (cursor && (seen.has(cursor) || seen.size >= 10)) throw new Error("Invalid Bybit instrument pagination");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return instruments;
 }
 
 function validTickerSnapshot(snapshot) {

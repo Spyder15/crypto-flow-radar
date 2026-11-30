@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bybitSymbol, isTelegramTrade, klines1m, openInterest, tickersWithCache } from "./data.js";
+import { bybitSymbol, isTelegramTrade, klines1m, linearInstruments, openInterest, tickersWithCache } from "./data.js";
 
 test("allows only unprefixed Bybit-style Telegram markets", () => {
   assert.equal(isTelegramTrade({ sym: "BTCUSDT" }), true);
@@ -41,6 +41,29 @@ test("falls back to direct Bybit if the proxy fails", async () => {
     assert.deepEqual(await klines1m("BTCUSDT", 60_000), [{ t: 60_000, o: 10, h: 11, l: 9, c: 10.5 }]);
     assert.deepEqual(hosts, ["bybit-proxy.spyder-radar.workers.dev", "api.bybit.com"]);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("fetches every Bybit instrument page through the proxy", async () => {
+  const originalFetch = globalThis.fetch, urls = [];
+  globalThis.fetch = async (url) => {
+    const u = new URL(url); urls.push(u);
+    return { ok: true, async json() { return { retCode: 0, result: {
+      list: [{ symbol: urls.length === 1 ? "BTCUSDT" : "ETHUSDT" }],
+      nextPageCursor: urls.length === 1 ? "next+cursor" : "",
+    } }; } };
+  };
+  try {
+    assert.deepEqual(await linearInstruments(), [{ symbol: "BTCUSDT" }, { symbol: "ETHUSDT" }]);
+    assert.equal(urls[0].hostname, "bybit-proxy.spyder-radar.workers.dev");
+    assert.equal(urls[1].searchParams.get("cursor"), "next+cursor");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("rejects repeating instrument pagination cursors", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, async json() { return { retCode: 0, result: { list: [], nextPageCursor: "loop" } }; } });
+  try { await assert.rejects(linearInstruments(), /pagination/); }
+  finally { globalThis.fetch = originalFetch; }
 });
 
 test("keeps open interest on direct Bybit because the proxy does not support it", async () => {
