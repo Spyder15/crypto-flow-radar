@@ -78,3 +78,80 @@ test("removes expired queue keys from the correct timeframe index", async () => 
   await monitorEntries(env, async () => true);
   assert.deepEqual(JSON.parse(values.get("entry:index:1h")), []);
 });
+
+test("checks older pending-entry history before triggering a fresh touch", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const key = "p:entry:main:BTCUSDT:1h:1";
+  const entry = signal({ key, tf: "1h", sym: "BTCUSDT", watchFrom: now - 20 * 60_000, expiresAt: now + 60_000 });
+  const values = new Map([["entry:index:1h", JSON.stringify([key])], [key, JSON.stringify(entry)]]);
+  const env = { TRADES: {
+    async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { values.set(k, v); },
+    async delete(k) { values.delete(k); },
+  } };
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(url), list = [];
+    for (let t = +u.searchParams.get("start"); t <= +u.searchParams.get("end"); t += 60_000) {
+      const low = t === now - 19 * 60_000 ? 94 : t === now - 60_000 ? 99 : 101;
+      list.push([String(t), low === 94 ? "98" : "102", low === 94 ? "99" : "103", String(low), low === 94 ? "98" : "102"]);
+    }
+    return { ok: true, async json() { return { retCode: 0, result: { list: list.reverse() } }; } };
+  };
+  let notifications = 0;
+  try {
+    const result = await monitorEntries(env, async () => { notifications++; return true; }, now);
+    assert.equal(notifications, 0);
+    assert.deepEqual(result.cancelled, ["BTCUSDT (exit-before-entry)"]);
+    assert.equal(values.has(key), false);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("does not activate a pending entry when its candle history has a gap", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const key = "p:entry:main:BTCUSDT:1h:1";
+  const entry = signal({ key, tf: "1h", sym: "BTCUSDT", watchFrom: now - 2 * 60_000, expiresAt: now + 60_000 });
+  const values = new Map([["entry:index:1h", JSON.stringify([key])], [key, JSON.stringify(entry)]]);
+  const env = { TRADES: {
+    async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { values.set(k, v); },
+    async delete(k) { values.delete(k); },
+  } };
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, async json() { return { retCode: 0, result: { list: [[String(now - 60_000), "100", "101", "99", "100"]] } }; } });
+  try {
+    const result = await monitorEntries(env, async () => assert.fail("must not notify"), now);
+    assert.match(result.errors[0], /incomplete or invalid/);
+    assert.equal(values.has(key), true);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("waits for all history pages before activating a recent entry", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const key = "p:entry:main:BTCUSDT:1h:1";
+  const entry = signal({ key, tf: "1h", sym: "BTCUSDT", watchFrom: now - 1001 * 60_000, expiresAt: now + 60_000 });
+  const values = new Map([["entry:index:1h", JSON.stringify([key])], [key, JSON.stringify(entry)]]);
+  const env = { TRADES: {
+    async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { values.set(k, v); },
+    async delete(k) { values.delete(k); },
+  } };
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(url), list = [];
+    for (let t = +u.searchParams.get("start"); t <= +u.searchParams.get("end"); t += 60_000) {
+      list.push([String(t), "102", "103", t === now - 60_000 ? "99" : "101", "102"]);
+    }
+    return { ok: true, async json() { return { retCode: 0, result: { list: list.reverse() } }; } };
+  };
+  let notifications = 0;
+  try {
+    await monitorEntries(env, async () => { notifications++; return true; }, now, 8, 5);
+    assert.equal(notifications, 0);
+    assert.equal(values.has(key), true);
+    const result = await monitorEntries(env, async () => { notifications++; return true; }, now);
+    assert.equal(notifications, 1);
+    assert.deepEqual(result.triggered, ["BTCUSDT"]);
+    assert.equal(values.has(key), false);
+  } finally { globalThis.fetch = oldFetch; }
+});

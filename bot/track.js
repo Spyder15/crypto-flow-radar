@@ -1,6 +1,6 @@
 // Trade tracking: KV holds open trades; the minute cron walks closed one-minute candles and posts TP/SL updates.
 import { fmt } from "./chart.js";
-import { isBybitSymbol, klines, klines1m } from "./data.js";
+import { isBybitSymbol, klines, closedCandles1m } from "./data.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 
 // 15m and sub-6/8 signals only came from manual format tests; keep them out of the stats
@@ -49,19 +49,24 @@ export function evaluate(t, candles, candleMs = 60e3) {
 }
 
 const R = (x) => typeof x !== "number" ? "" : (Math.abs(x) < 0.05 ? "0.0" : (x > 0 ? "+" : "") + x.toFixed(1)) + "R";
+export function delayedNotice(candleTime, now = Date.now()) {
+  if (!Number.isFinite(candleTime) || now - (candleTime + 60e3) <= 5 * 60e3) return "";
+  return `⚠️ <b>DELAYED UPDATE</b> — candle closed ${new Date(candleTime + 60e3).toISOString()} UTC. Historical result, not a live action signal.\n\n`;
+}
 export function eventText(t, ev) {
   const L = t.side === "LONG", base = t.sym.replace(/USDT$/, ""), head = `${L ? "🟢" : "🔴"} <b>#${base} ${t.side}</b> · ${t.tf.toUpperCase()}`;
   const line = "━━━━━━━━━━━━━━", lv = `📍 Entry <code>${fmt(t.entry)}</code>`;
   const foot = "<b>— SPYDER Flow Radar</b> · <a href=\"https://crypto-flow-radar.live-scanner.workers.dev/live.html\">📊 Live results</a>";
+  const notice = delayedNotice(ev.t);
   const body = {
-    TP1: [`🎯 <b>TP1 HIT</b> ✅  (${R(rOf(t, t.tps[0]))})`, line, lv, `🔒 <b>Move SL to breakeven</b> → <code>${fmt(t.entry)}</code>`, `Next: TP2 <code>${fmt(t.tps[1])}</code>`],
-    TP2: [`🎯 <b>TP2 HIT</b> ✅✅  (${R(rOf(t, t.tps[1]))})`, line, lv, `🔒 <b>Move SL to TP1</b> → <code>${fmt(t.tps[0])}</code>`, `Next: TP3 <code>${fmt(t.tps[2])}</code>`],
+    TP1: [`🎯 <b>TP1 HIT</b> ✅  (${R(rOf(t, t.tps[0]))})`, line, lv, ...(notice ? [] : [`🔒 <b>Move SL to breakeven</b> → <code>${fmt(t.entry)}</code>`, `Next: TP2 <code>${fmt(t.tps[1])}</code>`])],
+    TP2: [`🎯 <b>TP2 HIT</b> ✅✅  (${R(rOf(t, t.tps[1]))})`, line, lv, ...(notice ? [] : [`🔒 <b>Move SL to TP1</b> → <code>${fmt(t.tps[0])}</code>`, `Next: TP3 <code>${fmt(t.tps[2])}</code>`])],
     TP3: [`🏆 <b>TP3 HIT: TRADE COMPLETE</b>  (${R(t.r)})`, line, lv, "All targets reached. Trade closed."],
     SL: [`🛑 <b>STOP LOSS HIT</b>  (${R(-1)})`, line, lv, `SL <code>${fmt(t.sl)}</code> was touched. Trade closed.`],
     BE: [`⚖️ <b>STOPPED AT BREAKEVEN</b>  (0.0R)`, line, lv, "TP1 had hit, price came back to entry. No loss. Trade closed."],
     TP1STOP: [`✅ <b>STOPPED AT TP1</b>  (${R(t.r)})`, line, lv, "TP2 had hit, price came back to TP1. Profit locked. Trade closed."],
   }[ev.type];
-  return [head, ...body, "", foot].join("\n");
+  return notice + [head, ...body, "", foot].join("\n");
 }
 
 const TITLES = { TP1: "TP1 HIT | SL TO BREAKEVEN", TP2: "TP2 HIT | SL TO TP1", TP3: "TP3 HIT | TRADE COMPLETE", SL: "STOP LOSS HIT", BE: "STOPPED AT BREAKEVEN", TP1STOP: "STOPPED AT TP1" };
@@ -173,9 +178,9 @@ export async function track(env, notify, maxCalls = 36) {
       await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 });
       calls++;
     }
+    if (!(t.cursor > 0)) { errors.push(`${key}: missing verified tracking cursor`); continue; }
     calls++; let cs;
-    try { cs = await klines1m(t.sym, Math.max(t.t0, (t.cursor || 0) + 1, now - 10 * 60e3)); } catch (e) { errors.push(e.message); continue; }
-    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 60e3 <= now);
+    try { ({ candles: cs } = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), now)); } catch (e) { errors.push(e.message); continue; }
     if (!cs.length) continue;
     const was = t.cursor || 0, events = evaluate(t, cs);
     for (const [i, ev] of events.entries()) {

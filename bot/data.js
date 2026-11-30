@@ -119,8 +119,24 @@ export async function klines15(symbol, start) {
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
 }
 
-export async function klines1m(symbol, start) {
-  if (!isBybitSymbol(symbol)) return hyperliquidKlines(symbol, "1m", start);
-  const res = await get(`/v5/market/kline?category=linear&symbol=${bybitSymbol(symbol)}&interval=1&start=${start}&limit=1000`);
+export async function klines1m(symbol, start, end) {
+  if (!isBybitSymbol(symbol)) return hyperliquidKlines(symbol, "1m", start, end);
+  const res = await get(`/v5/market/kline?category=linear&symbol=${bybitSymbol(symbol)}&interval=1&start=${start}${end == null ? "" : `&end=${end}`}&limit=1000`);
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
+}
+
+// Read one bounded, contiguous page of closed candles; never skip missing history.
+export async function closedCandles1m(symbol, start, now = Date.now()) {
+  const minute = 60e3;
+  const first = Math.ceil(start / minute) * minute;
+  const latest = Math.floor(now / minute) * minute - minute;
+  if (first > latest) return { candles: [], complete: true };
+  const last = Math.min(latest, first + 999 * minute);
+  const candles = await klines1m(symbol, first, last);
+  const expected = (last - first) / minute + 1;
+  if (candles.length !== expected || candles.some((c, i) =>
+    c.t !== first + i * minute || ![c.o, c.h, c.l, c.c].every(Number.isFinite) || c.h < c.l)) {
+    throw new Error(`${symbol}: incomplete or invalid one-minute candle history`);
+  }
+  return { candles, complete: last === latest };
 }

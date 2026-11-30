@@ -1,6 +1,120 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { eventText, normalizeTradeNumbers, track, tradeKey } from "./track.js";
+import { spyderTrack } from "./spyder.js";
+import { closedCandles1m } from "./data.js";
+
+function fakeKv(entries) {
+  const values = new Map(entries);
+  return {
+    values,
+    env: { TRADES: {
+      async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+      async put(k, v) { values.set(k, v); },
+      async delete(k) { values.delete(k); },
+    } },
+  };
+}
+
+function candleFeed({ hitAt, missingAt } = {}) {
+  return async (url) => {
+    const u = new URL(url), start = Number(u.searchParams.get("start")), end = Number(u.searchParams.get("end"));
+    if (u.searchParams.get("interval") !== "1") return { ok: true, async json() { return { retCode: 0, result: { list: [] } }; } };
+    const list = [];
+    for (let t = start; t <= end; t += 60_000) {
+      if (t !== missingAt) list.push([String(t), "10.1", t === hitAt ? "11.1" : "10.2", "10.01", "10.1"]);
+    }
+    return { ok: true, async json() { return { retCode: 0, result: { list: list.reverse() } }; } };
+  };
+}
+
+test("replays older closed candles and marks recovered trade results as delayed", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 120 * 60_000, cursor: now - 120 * 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed({ hitAt: now - 90 * 60_000 });
+  const messages = [];
+  try {
+    const result = await track(env, async (t, ev) => { messages.push(eventText(t, ev)); });
+    assert.deepEqual(result.errors, []);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /DELAYED UPDATE/);
+    assert.doesNotMatch(messages[0], /Move SL/);
+    assert.equal(JSON.parse(values.get(key)).stage, 1);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("does not advance or send alerts when a historical candle is missing", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 20 * 60_000, cursor: now - 20 * 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed({ missingAt: now - 19 * 60_000, hitAt: now - 18 * 60_000 });
+  let notifications = 0;
+  try {
+    const result = await track(env, async () => { notifications++; });
+    assert.match(result.errors[0], /incomplete or invalid/);
+    assert.equal(notifications, 0);
+    assert.equal(JSON.parse(values.get(key)).cursor, trade.cursor);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("limits history to an ordered page and excludes the forming candle", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000 + 20_000, first = Math.floor(now / 60_000) * 60_000 - 1200 * 60_000;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed();
+  try {
+    const page = await closedCandles1m("BTCUSDT", first, now);
+    assert.equal(page.candles.length, 1000);
+    assert.equal(page.candles[0].t, first);
+    assert.equal(page.candles.at(-1).t, first + 999 * 60_000);
+    assert.equal(page.complete, false);
+    const rest = await closedCandles1m("BTCUSDT", first + 1000 * 60_000, now);
+    assert.equal(rest.complete, true);
+    assert.equal(rest.candles.at(-1).t, Math.floor(now / 60_000) * 60_000 - 60_000);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("persists a long recovery page and continues from it on the next run", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 1201 * 60_000, cursor: now - 1201 * 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed({ hitAt: now - 100 * 60_000 });
+  let notifications = 0;
+  try {
+    assert.deepEqual((await track(env, async () => { notifications++; })).errors, []);
+    assert.equal(notifications, 0);
+    assert.equal(JSON.parse(values.get(key)).cursor, trade.cursor + 1000 * 60_000);
+    assert.deepEqual((await track(env, async () => { notifications++; })).errors, []);
+    assert.equal(notifications, 1);
+    assert.equal(JSON.parse(values.get(key)).stage, 1);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("does not guess where tracking should start if a trade has no cursor", async () => {
+  const now = Date.now();
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const result = await track(env, async () => assert.fail("must not notify"));
+  assert.match(result.errors[0], /missing verified tracking cursor/);
+});
+
+test("Spyder tracking recovers and labels an older target", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tp: 11, rr: 1, t0: now - 30 * 60_000, cursor: now - 30 * 60_000 };
+  const key = `sp:o:${trade.sym}:${trade.t0}`, { env, values } = fakeKv([["sp:o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed({ hitAt: now - 20 * 60_000 });
+  const messages = [];
+  try {
+    const result = await spyderTrack(env, async (text) => { messages.push(text); });
+    assert.deepEqual(result.errors, []);
+    assert.match(messages[0], /DELAYED UPDATE/);
+    assert.equal(JSON.parse(values.get("sp:closed"))[0].outcome, "TP");
+  } finally { globalThis.fetch = oldFetch; }
+});
 
 test("normalizes legacy numeric strings before tracking and formatting alerts", () => {
   const trade = normalizeTradeNumbers({

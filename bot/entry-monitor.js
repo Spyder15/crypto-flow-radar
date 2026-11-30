@@ -1,4 +1,4 @@
-import { klines1m } from "./data.js";
+import { closedCandles1m } from "./data.js";
 
 const MINUTE = 60e3;
 const INDEX_PREFIX = "entry:index:";
@@ -72,10 +72,18 @@ export async function monitorEntries(env, notify, now = Date.now(), maxChecks = 
       result.calls += 3;
       continue;
     }
-    let candles;
-    try { candles = await klines1m(entry.sym, Math.max(entry.watchFrom, now - 10 * MINUTE)); }
-    catch (e) { result.errors.push(`${entry.sym}: ${e.message}`); result.calls++; continue; }
-    result.calls++;
+    const candles = []; let next = entry.watchFrom, complete = false, failed = false;
+    while (!complete && result.calls < maxCalls) {
+      try {
+        result.calls++;
+        const page = await closedCandles1m(entry.sym, next, now);
+        candles.push(...page.candles);
+        complete = page.complete;
+        if (!complete) next = page.candles[page.candles.length - 1].t + MINUTE;
+      } catch (e) { result.errors.push(`${entry.sym}: ${e.message}`); failed = true; break; }
+    }
+    if (failed) continue;
+    if (!complete) break;
     const state = resolveEntry(entry, candles, now);
     if (state.state === "waiting") continue;
     if (state.state === "trigger") {

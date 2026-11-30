@@ -1,11 +1,11 @@
 // Spyder Strategy, experimental and paper-tracked, running inside the main worker (free plan allows only 5 crons per account).
 // Signals are checked on the 1H candles the main scan already fetched (no extra data calls). State lives in the TRADES KV under the "sp:" prefix.
-import { klines, klines1m } from "./data.js";
+import { klines, closedCandles1m } from "./data.js";
 import { renderChart } from "./chart.js";
 import { spyderSignal, evaluate } from "./spyder-strategy.js";
 import { openKeys, removeOpenKey } from "./open-index.js";
 import { queueEntry } from "./entry-monitor.js";
-import { normalizeTradeNumbers } from "./track.js";
+import { delayedNotice, normalizeTradeNumbers } from "./track.js";
 
 const HOUR = 36e5, RR = 1;
 export const SPYDER_MAX_DAY = 8, SPYDER_MAX_OPEN = 12;
@@ -18,7 +18,7 @@ const entryText = (t, touched = false) => [
   `${t.side === "LONG" ? "🟢" : "🔴"} <b>SPYDER ${t.side} · #${base(t.sym)}</b>  <i>1H · body sweep</i>`, "━━━━━━━━━━━━━━",
   `📍 <b>${touched ? "Entry touched" : "Entry"}</b>  <code>${fmt(t.entry)}</code>`, `🛑 <b>Stop</b>   <code>${fmt(t.sl)}</code>  (${t.riskPct.toFixed(1)}%)`, `🎯 <b>Target</b> <code>${fmt(t.tp)}</code>  (${t.rr}R)`, "", FOOT,
 ].join("\n");
-const eventText = (t, ev) => [
+const eventText = (t, ev) => delayedNotice(t.cursor) + [
   ev.type === "TP" ? `🏆 <b>SPYDER #${base(t.sym)} ${t.side}: TARGET HIT</b>  (${R(t.r)})` : `🛑 <b>SPYDER #${base(t.sym)} ${t.side}: STOP LOSS</b>  (${R(-1)})`,
   `Level <code>${fmt(ev.price)}</code>. Trade closed.`, "", FOOT,
 ].join("\n");
@@ -60,8 +60,8 @@ export async function spyderTrack(env, send, maxCalls = 20) {
     let t;
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${name}: ${e.message}`); continue; }
     if (now - t.t0 > 7 * 864e5) { await record(env, { ...t, outcome: "EXPIRED", r: null }); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 3; continue; }
-    let cs; try { calls++; cs = await klines1m(t.sym, Math.max(t.t0, (t.cursor || 0) + 1, now - 10 * 60e3)); } catch (e) { errors.push(e.message); continue; }
-    cs = cs.filter((c) => c.t >= t.t0 && c.t > (t.cursor || 0) && c.t + 60e3 <= now);
+    if (!(t.cursor > 0)) { errors.push(`${name}: missing verified tracking cursor`); continue; }
+    let cs; try { calls++; ({ candles: cs } = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), now)); } catch (e) { errors.push(e.message); continue; }
     if (!cs.length) continue;
     const was = t.cursor || 0, ev = evaluate(t, cs);
     if (ev) {
