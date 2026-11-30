@@ -9,6 +9,7 @@ import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry,
 import { tickersWithCache, klines, openInterest, isTelegramTrade } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
 import { entryExpiry, monitorEntries, queueEntry } from "./entry-monitor.js";
+import { marketReportSchedule } from "./market-schedule.js";
 
 // Per-timeframe strategies, picked from the backtest (bot/README.md).
 const STRAT = { "1h": {}, "4h": { ema: true, fib: { minLeg: 4 } }, "1d": {} };
@@ -204,6 +205,17 @@ export default {
     if (e.cron === "* * * * *") {
       const m = new Date(e.scheduledTime).getUTCMinutes();
       const whaleAlertsEnabled = env.ENABLE_WHALE_ALERTS === "1";
+      const report = marketReportSchedule(e.scheduledTime);
+      if (report && env.MARKET_REPORT && env.TG_TOKEN && env.TG_CHAT) {
+        ctx.waitUntil((async () => {
+          const response = await env.MARKET_REPORT.fetch("https://market-report.internal/", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ...report, token: env.TG_TOKEN, chat: env.TG_CHAT }),
+          });
+          if (!response.ok) throw new Error(`Market report HTTP ${response.status}`);
+          console.log("market report", JSON.stringify(await response.json()));
+        })().catch((e) => console.error("market report failed", String(e.message).replaceAll(env.TG_TOKEN, "[redacted]"))));
+      }
       ctx.waitUntil((async () => {
         const p = await monitorEntries(env, (entry, candle) => activatePendingEntry(env, entry, candle));
         const t = await track(env, (trade, ev, info) => notifyUpdate(env, trade, ev, info), Math.max(4, 36 - p.calls));

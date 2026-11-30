@@ -4,6 +4,7 @@
   "compatibility_date": "2025-01-01",
   "assets": { "directory": "./smc-screener" },
   "kv_namespaces": [{ "binding": "TRADES", "id": "a3ccb7e66a9746b6b5f1c000878e72b6" }],
+  "services": [{ "binding": "MARKET_REPORT", "service": "crypto-flow-market-reports" }],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["ExecutionCoordinator"] },
     { "tag": "v2", "deleted_classes": ["ExecutionCoordinator"] }
