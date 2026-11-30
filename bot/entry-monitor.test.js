@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { monitorEntries, queueEntry, resolveEntry } from "./entry-monitor.js";
+import { entryExpiry, monitorEntries, queueEntry, resolveEntry } from "./entry-monitor.js";
+import { findSignals } from "./signals.js";
 
 const signal = (overrides = {}) => ({
   side: "LONG",
@@ -13,6 +14,28 @@ const signal = (overrides = {}) => ({
   ...overrides,
 });
 const candle = (t, l, h, c = 100) => ({ t, l, h, c });
+
+test("4H EMA retest can be queued until the next candle closes", async () => {
+  const tfMs = 4 * 3_600_000, now = Date.now(), closeT = Math.floor(now / tfMs) * tfMs - tfMs;
+  const d = [0, 1, 2].map((i) => ({ t: closeT - (2 - i) * tfMs, o: 100, h: 100.1, l: 98, c: 99 }));
+  const row = { sym: "BTCUSDT", d, e50: [100, 100, 100], e200: [110, 110, 110], an: { adx: 25, ema: "FULL BEAR" }, fund: null, live: { atr: [2, 2, 2], setups: [] } };
+  assert.equal(findSignals(row, "4h", { waitForFvg: true }).length, 0);
+  const [signal] = findSignals(row, "4h", { ema: true, waitForFvg: true });
+  assert.equal(signal.kind, "EMA RETEST");
+  assert.equal(signal.side, "SHORT");
+  const values = new Map(), env = { TRADES: {
+    async get(k, type) { const v = values.get(k); return v == null ? null : type === "json" ? JSON.parse(v) : v; },
+    async put(k, v) { values.set(k, v); },
+  } };
+  const expiresAt = entryExpiry(signal, tfMs);
+  assert.equal(expiresAt, closeT + 2 * tfMs);
+  assert.ok(expiresAt > now);
+  assert.equal(await queueEntry(env, { ...signal, strategy: "main", signalT0: signal.closeT, expiresAt }), true);
+});
+
+test("FVG entry expiry retains the existing setup lifetime", () => {
+  assert.equal(entryExpiry({ pendingEntry: true, setupT0: 100 }, 1000), 41_100);
+});
 
 test("triggers on a fresh closed candle that reaches entry", () => {
   assert.deepEqual(resolveEntry(signal(), [candle(60_000, 99, 101)], 120_000), {

@@ -7,10 +7,10 @@ import { renderChart, fmt } from "./chart.js";
 import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, recordSpyderHealth, activeSpyderKeys, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
 import { tickersWithCache, klines, openInterest, isTelegramTrade } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
-import { monitorEntries, queueEntry } from "./entry-monitor.js";
+import { entryExpiry, monitorEntries, queueEntry } from "./entry-monitor.js";
 
 // Per-timeframe strategies, picked from the backtest (bot/README.md).
-const STRAT = { "1h": {}, "4h": { fib: { minLeg: 4 } }, "1d": {} };
+const STRAT = { "1h": {}, "4h": { ema: true, fib: { minLeg: 4 } }, "1d": {} };
 const SKIP = /^(XAU|XAG|XAUT|XPT|XPD|CL|BZ|COPPER|NATGAS|SOXL|SPY|MU|SKHYNIX|SNDK|KORU|SPCX|SOXS|CRCL|ORCL|TSLA|NVDA|AAPL|MSTR|COIN|HOOD)$/;
 const esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
@@ -195,7 +195,7 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
         continue;
       }
       if (calls + 6 > 48) { errors.push("subrequest budget reached"); break; }
-      const expiresAt = s.pendingEntry ? (s.setupT0 + 41 * ms) : (s.closeT + ms);
+      const expiresAt = entryExpiry(s, ms);
       const ttl = Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000) + 60);
       if (await queueEntry(env, { ...s, strategy: "main", signalT0: t0, expiresAt })) {
         await env.TRADES.put(seen, "1", { expirationTtl: ttl });

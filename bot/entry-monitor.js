@@ -5,6 +5,9 @@ const INDEX_PREFIX = "entry:index:";
 const MAX_PENDING_PER_TF = 4;
 
 const indexKey = (tf) => INDEX_PREFIX + tf;
+export const entryExpiry = (signal, timeframeMs) => signal.pendingEntry
+  ? signal.setupT0 + 41 * timeframeMs
+  : signal.closeT + 2 * timeframeMs;
 const exitsTouched = (s, candle) => s.side === "LONG"
   ? candle.l <= s.sl || candle.h >= s.tps[0]
   : candle.h >= s.sl || candle.l <= s.tps[0];
