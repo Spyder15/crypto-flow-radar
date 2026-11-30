@@ -125,7 +125,7 @@ export async function klines1m(symbol, start, end) {
   return res.list.slice().reverse().map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
 }
 
-// Read one bounded, contiguous page of closed candles; never skip missing history.
+// Return only the contiguous prefix of one bounded page of closed candles.
 export async function closedCandles1m(symbol, start, now = Date.now()) {
   const minute = 60e3;
   const first = Math.ceil(start / minute) * minute;
@@ -134,10 +134,13 @@ export async function closedCandles1m(symbol, start, now = Date.now()) {
   const pageSize = isBybitSymbol(symbol) ? 1000 : 500;
   const last = Math.min(latest, first + (pageSize - 1) * minute);
   const candles = await klines1m(symbol, first, last);
-  const expected = (last - first) / minute + 1;
-  if (candles.length !== expected || candles.some((c, i) =>
-    c.t !== first + i * minute || ![c.o, c.h, c.l, c.c].every(Number.isFinite) || c.h < c.l)) {
+  if (candles.some((c, i) => !Number.isSafeInteger(c.t) || c.t < first || c.t > last || c.t % minute ||
+    (i > 0 && c.t <= candles[i - 1].t) || ![c.o, c.h, c.l, c.c].every(Number.isFinite) ||
+    c.l > Math.min(c.o, c.c) || c.h < Math.max(c.o, c.c) || c.l > c.h)) {
     throw new Error(`${symbol}: incomplete or invalid one-minute candle history`);
   }
+  const expected = (last - first) / minute + 1;
+  const gap = Array.from({ length: expected }, (_, i) => i).find((i) => candles[i]?.t !== first + i * minute);
+  if (gap != null) return { candles: candles.slice(0, gap), complete: false, gap: `${symbol}: incomplete one-minute candle history at ${new Date(first + gap * minute).toISOString()}` };
   return { candles, complete: last === latest };
 }

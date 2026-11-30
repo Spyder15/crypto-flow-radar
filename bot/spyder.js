@@ -51,36 +51,46 @@ export async function notifySpyderEntry(candidate, candle, send) {
 
 // Checks open Spyder trades against closed one-minute candles.
 export async function spyderTrack(env, send, maxCalls = 20) {
-  const now = Date.now(), done = [], errors = []; let calls = 1;
+  const now = Date.now(), done = [], errors = []; let calls = 1, checkedAll = true;
   const keys = await openKeys(env, "sp:o:index", "sp:o:"), start = keys.length ? Math.floor(now / 60e3) % keys.length : 0;
   for (const name of keys.slice(start).concat(keys.slice(0, start))) {
-    if (calls + 2 > maxCalls) break;
+    if (calls + 2 > maxCalls) { checkedAll = false; break; }
     const stored = await env.TRADES.get(name, "json"); calls++;
     if (!stored) { await removeOpenKey(env, "sp:o:index", "sp:o:", name); continue; }
     let t;
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${name}: ${e.message}`); continue; }
-    if (now - t.t0 > 7 * 864e5) { await record(env, { ...t, outcome: "EXPIRED", r: null }); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 3; continue; }
     if (!(t.cursor > 0)) { errors.push(`${name}: missing verified tracking cursor`); continue; }
-    let cs; try { calls++; ({ candles: cs } = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), now)); } catch (e) { errors.push(e.message); continue; }
-    if (!cs.length) continue;
-    const was = t.cursor || 0, ev = evaluate(t, cs);
+    const expiresAt = t.t0 + 7 * 864e5, expired = now > expiresAt;
+    let page; try { calls++; page = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), Math.min(now, expiresAt)); } catch (e) { errors.push(e.message); continue; }
+    const was = t.cursor || 0, ev = evaluate(t, page.candles);
+    if (page.gap && !t.closed) errors.push(page.gap);
     if (ev) {
       try {
         let chart = null;
         try { calls += 2; const k = await klines(t.sym, "1h"), d = k.slice(0, -1).map((x) => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4] })); chart = await chartFor(d, t, { title: ev.type === "TP" ? "TARGET HIT" : "STOP LOSS HIT", tpHit: 0, slCur: null, marks: [{ t: t.cursor, y: ev.price, text: ev.type === "TP" ? "✔ TARGET" : "✖ SL" }] }); } catch (e) { /* text only */ }
         calls++; await send(eventText(t, ev), t.msg, chart);
       } catch (e) { errors.push("notify " + e.message); continue; } }
+    if (!t.closed && expired && page.complete) { t.outcome = "EXPIRED"; t.r = null; t.expiredAt = expiresAt; }
     calls++;
-    if (t.closed) { await record(env, t); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 2; done.push(`${t.sym} ${t.outcome}`); }
-    else if (ev || t.cursor - was >= 6 * 36e5) await env.TRADES.put(name, JSON.stringify(t), { expirationTtl: 20 * 86400 }); // only persist on events or every ~6h (KV writes)
+    if (t.closed || t.outcome === "EXPIRED") { await record(env, t); await env.TRADES.delete(name); await removeOpenKey(env, "sp:o:index", "sp:o:", name); calls += 2; done.push(`${t.sym} ${t.outcome}`); }
+    else if (ev || (page.gap && t.cursor > was) || t.cursor - was >= 6 * 36e5) await env.TRADES.put(name, JSON.stringify(t), { expirationTtl: 20 * 86400 }); // persist on events, a gap, or every ~6h (KV writes)
   }
   console.log("spyder track", JSON.stringify({ done, errors }));
-  return { done, errors: errors.slice(0, 5), calls };
+  return { done, errors: errors.slice(0, 5), calls, checkedAll };
+}
+
+export async function recordSpyderHealth(env, result, now = Date.now()) {
+  const key = "health:spyder", previous = await env.TRADES.get(key, "json");
+  if (result.errors.length) {
+    if (!previous || now - previous.updated >= 25 * 60e3) {
+      await env.TRADES.put(key, JSON.stringify({ since: previous?.since || now, updated: now, errors: result.errors.slice(0, 3) }), { expirationTtl: 2 * 86400 });
+    }
+  } else if (previous && result.checkedAll) await env.TRADES.delete(key);
 }
 
 async function record(env, t) {
   const list = (await env.TRADES.get("sp:closed", "json")) || [];
-  list.push({ sym: t.sym, side: t.side, outcome: t.outcome, r: t.r, opened: t.t0, closed: t.closed ? t.cursor + 60e3 : Date.now(), msg: t.msg });
+  list.push({ sym: t.sym, side: t.side, outcome: t.outcome, r: t.r, opened: t.t0, closed: t.closed ? t.cursor + 60e3 : t.expiredAt || Date.now(), msg: t.msg });
   await env.TRADES.put("sp:closed", JSON.stringify(list.slice(-300)));
 }
 

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventText, normalizeTradeNumbers, track, tradeKey } from "./track.js";
-import { spyderTrack } from "./spyder.js";
+import { eventText, normalizeTradeNumbers, track, tradeKey, updateTrackingHealth, watchdog } from "./track.js";
+import { recordSpyderHealth, spyderTrack } from "./spyder.js";
 import { closedCandles1m } from "./data.js";
 
 function fakeKv(entries) {
@@ -54,9 +54,47 @@ test("does not advance or send alerts when a historical candle is missing", asyn
   let notifications = 0;
   try {
     const result = await track(env, async () => { notifications++; });
-    assert.match(result.errors[0], /incomplete or invalid/);
+    assert.match(result.errors[0], /incomplete one-minute/);
     assert.equal(notifications, 0);
     assert.equal(JSON.parse(values.get(key)).cursor, trade.cursor);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("tracks the verified prefix before a gap without evaluating later candles", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: now - 30 * 60_000, cursor: now - 30 * 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = candleFeed({ hitAt: now - 25 * 60_000, missingAt: now - 20 * 60_000 });
+  let notifications = 0;
+  try {
+    const result = await track(env, async () => { notifications++; });
+    assert.match(result.errors[0], /incomplete one-minute/);
+    assert.equal(notifications, 1);
+    const saved = JSON.parse(values.get(key));
+    assert.equal(saved.stage, 1);
+    assert.equal(saved.cursor, now - 21 * 60_000);
+    globalThis.fetch = candleFeed({ hitAt: now - 25 * 60_000 });
+    assert.deepEqual((await track(env, async () => { notifications++; })).errors, []);
+    assert.equal(notifications, 1);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("does not expire an open trade until its history through expiry is checked", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000, expiry = now - 30 * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tps: [11, 12, 13], t0: expiry - 7 * 86400_000, cursor: expiry - 10 * 60_000, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = candleFeed({ missingAt: expiry - 9 * 60_000 });
+    assert.match((await track(env, async () => assert.fail("must not notify"))).errors[0], /incomplete one-minute/);
+    assert.equal(values.has(key), true);
+    globalThis.fetch = candleFeed({ hitAt: now - 60_000 });
+    assert.deepEqual((await track(env, async () => assert.fail("must not notify"))).errors, []);
+    assert.equal(values.has(key), false);
+    const closed = JSON.parse(values.get("closed"))[0];
+    assert.equal(closed.outcome, "EXPIRED");
+    assert.equal(closed.closed, expiry);
   } finally { globalThis.fetch = oldFetch; }
 });
 
@@ -135,6 +173,61 @@ test("Spyder tracking recovers and labels an older target", async () => {
     assert.equal(closed.outcome, "TP");
     assert.equal(closed.closed, now - 19 * 60_000);
   } finally { globalThis.fetch = oldFetch; }
+});
+
+test("warns about persistent Spyder data errors and clears health after complete recovery", async () => {
+  const { env, values } = fakeKv([["o:index", "[]"]]);
+  const now = Date.now(), messages = [];
+  await recordSpyderHealth(env, { errors: ["para:TTWO: incomplete history"], checkedAll: true }, now - 16 * 60_000);
+  const warning = await watchdog(env, async (text) => { messages.push(text); }, now);
+  assert.equal(warning.warned, true);
+  assert.match(messages[0], /Spyder tracking has an unresolved error/);
+  await recordSpyderHealth(env, { errors: [], checkedAll: false }, now);
+  assert.equal(values.has("health:spyder"), true);
+  await recordSpyderHealth(env, { errors: [], checkedAll: true }, now);
+  assert.equal(values.has("health:spyder"), false);
+});
+
+test("throttles repeated tracking error writes and promptly records recovery", async () => {
+  const now = Date.now(), { env, values } = fakeKv([["health:track:ok", String(now - 60_000)]]);
+  let writes = 0;
+  const put = env.TRADES.put;
+  env.TRADES.put = async (...args) => { writes++; return put(...args); };
+  await updateTrackingHealth(env, ["unavailable"], now);
+  for (let i = 1; i < 20; i++) await updateTrackingHealth(env, ["unavailable"], now + i * 60_000);
+  assert.equal(writes, 1);
+  await updateTrackingHealth(env, [], now + 20 * 60_000);
+  assert.equal(writes, 3);
+  assert.equal(JSON.parse(values.get("health:track")).ok, true);
+  assert.equal(+values.get("health:track:ok"), now + 20 * 60_000);
+});
+
+test("keeps an expired Spyder trade open while its pre-expiry history is missing", async () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000, expiry = now - 30 * 60_000;
+  const trade = { sym: "BTCUSDT", tf: "1h", side: "LONG", entry: 10, sl: 9, tp: 11, rr: 1, t0: expiry - 7 * 86400_000, cursor: expiry - 10 * 60_000 };
+  const key = `sp:o:${trade.sym}:${trade.t0}`, { env, values } = fakeKv([["sp:o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = candleFeed({ missingAt: expiry - 9 * 60_000 });
+    assert.match((await spyderTrack(env, async () => assert.fail("must not notify"))).errors[0], /incomplete one-minute/);
+    assert.equal(values.has(key), true);
+    globalThis.fetch = candleFeed();
+    assert.deepEqual((await spyderTrack(env, async () => assert.fail("must not notify"))).errors, []);
+    assert.equal(values.has(key), false);
+    const closed = JSON.parse(values.get("sp:closed"))[0];
+    assert.equal(closed.outcome, "EXPIRED");
+    assert.equal(closed.closed, expiry);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test("does not invent an outcome for an expired unreconciled legacy trade", async () => {
+  const now = Date.now();
+  const trade = { sym: "SKY", tf: "1h", side: "SHORT", entry: 10, sl: 11, tps: [9, 8, 7], t0: now - 8 * 86400_000, cursor: 0, stage: 0, passed: 6 };
+  const key = tradeKey(trade), { env, values } = fakeKv([["o:index", JSON.stringify([key])], [key, JSON.stringify(trade)]]);
+  const result = await track(env, async () => assert.fail("must not notify"));
+  assert.match(result.errors[0], /expired legacy trade requires manual history reconciliation/);
+  assert.equal(values.has(key), true);
+  assert.equal(values.has("closed"), false);
 });
 
 test("normalizes legacy numeric strings before tracking and formatting alerts", () => {

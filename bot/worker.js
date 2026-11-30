@@ -4,7 +4,7 @@ import { whaleWatch } from "./whalewatch.js";
 import { ideaTrack, ideaStats } from "./ideas.js";
 import { TF_MS, CHECKS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
 import { renderChart, fmt } from "./chart.js";
-import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
+import { spyderCheck, spyderTrack, spyderStats, spyderSample, notifySpyderEntry, recordSpyderHealth, SPYDER_MAX_DAY, SPYDER_MAX_OPEN } from "./spyder.js";
 import { tickersWithCache, klines, openInterest } from "./data.js";
 import { addOpenKey, openKeys } from "./open-index.js";
 import { monitorEntries, queueEntry } from "./entry-monitor.js";
@@ -228,6 +228,7 @@ export default {
         const p = await monitorEntries(env, (entry, candle) => activatePendingEntry(env, entry, candle));
         const t = await track(env, (trade, ev, info) => notifyUpdate(env, trade, ev, info), Math.max(4, 36 - p.calls));
         const s = await spyderTrack(env, (text, reply, chart) => tg(env, text, chart, reply), 12);
+        await recordSpyderHealth(env, s);
         console.log("entry monitor", JSON.stringify(p), "track", JSON.stringify(t), "spyder track", JSON.stringify(s));
       })().catch((e) => console.log("minute monitor failed", e.message)));
       // Whale wallet alerts are disabled by default; enable explicitly via ENABLE_WHALE_ALERTS=1 if desired.

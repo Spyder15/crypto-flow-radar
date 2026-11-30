@@ -115,6 +115,20 @@ export async function weekly(env, days = 7, now = Date.now()) {
   ].join("\n");
 }
 
+export async function updateTrackingHealth(env, errors, now = Date.now()) {
+  const prevOk = +(await env.TRADES.get("health:track:ok")) || 0;
+  const previous = await env.TRADES.get("health:track", "json");
+  let calls = 2;
+  const writeError = errors.length && (!previous || previous.ok || now - previous.at >= 25 * 60e3);
+  const writeSuccess = !errors.length && (previous?.ok === false || now - prevOk > 25 * 60e3);
+  if (writeError || writeSuccess) {
+    await env.TRADES.put("health:track", JSON.stringify({ at: now, ok: !errors.length, errors: errors.slice(0, 3) }), { expirationTtl: 2 * 86400 });
+    calls++;
+    if (writeSuccess) { await env.TRADES.put("health:track:ok", String(now), { expirationTtl: 2 * 86400 }); calls++; }
+  }
+  return calls;
+}
+
 // Cron entry: checks a rotating subset of open trades against new one-minute candles.
 export async function track(env, notify, maxCalls = 36) {
   const now = Date.now(), done = [], errors = []; let calls = 1;
@@ -127,8 +141,8 @@ export async function track(env, notify, maxCalls = 36) {
     let t;
     try { t = normalizeTradeNumbers(stored); } catch (e) { errors.push(`${key}: ${e.message}`); continue; }
     if (t.closed && !t.pending?.length) { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; continue; }
-    if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { t.closed = true; t.outcome = "EXPIRED"; t.r = null; await recordClosed(env, t); await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 5; done.push(key + " expired"); continue; }
     if (!isBybitSymbol(t.sym) && !t.sourceReconciled) {
+      if (now - t.t0 > (MAX_AGE[t.tf] || 7 * DAY)) { errors.push(`${key}: expired legacy trade requires manual history reconciliation`); continue; }
       if (t.sourceReconcileFailed) { errors.push(`${key}: original-market history is unavailable; stale alerts suppressed`); continue; }
       const candleMs = TF_MS[t.tf];
       if (!candleMs) { errors.push(`${key}: unsupported historical timeframe ${t.tf}`); continue; }
@@ -179,38 +193,38 @@ export async function track(env, notify, maxCalls = 36) {
       calls++;
     }
     if (!(t.cursor > 0)) { errors.push(`${key}: missing verified tracking cursor`); continue; }
-    calls++; let cs;
-    try { ({ candles: cs } = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), now)); } catch (e) { errors.push(e.message); continue; }
-    if (!cs.length) continue;
-    const was = t.cursor || 0, events = evaluate(t, cs);
+    const expiresAt = t.t0 + (MAX_AGE[t.tf] || 7 * DAY), expired = now > expiresAt;
+    calls++; let page;
+    try { page = await closedCandles1m(t.sym, Math.max(t.t0, t.cursor + 1), Math.min(now, expiresAt)); } catch (e) { errors.push(e.message); continue; }
+    const was = t.cursor || 0, events = evaluate(t, page.candles);
+    if (page.gap && !t.closed) errors.push(page.gap);
     for (const [i, ev] of events.entries()) {
       try { calls += 2; t.msg = (await notify(t, ev, trackInfo(t, events, i))) || t.msg; } catch (e) { errors.push("notify " + e.message); (t.pending = t.pending || []).push(ev); }
+    }
+    if (!t.closed && expired && page.complete) {
+      t.closed = true; t.outcome = "EXPIRED"; t.r = null; t.closedAt = expiresAt;
     }
     if (t.closed) {
       await recordClosed(env, t);
       calls += 2;
       if (t.pending?.length) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; }
       else { await env.TRADES.delete(key); await removeOpenKey(env, "o:index", "o:", key); calls += 3; }
-    } else if (events.length || t.cursor - was >= 6 * 36e5) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; } // evaluate is idempotent: only persist on events or every ~6h (KV writes)
+    } else if (events.length || (page.gap && t.cursor > was) || t.cursor - was >= 6 * 36e5) { await env.TRADES.put(key, JSON.stringify(t), { expirationTtl: 33 * 86400 }); calls++; } // evaluate is idempotent: only persist on events, a gap, or every ~6h (KV writes)
     if (events.length) done.push(`${t.sym} ${events.map((e) => e.type).join(",")}`);
   }
-  // KV free tier: ~1000 writes/day. Healthy runs refresh the heartbeat at most every 25 min (watchdog threshold is 45).
-  calls++; const prevOk = +(await env.TRADES.get("health:track:ok")) || 0;
-  if (errors.length || now - prevOk > 25 * 60e3) {
-    await env.TRADES.put("health:track", JSON.stringify({ at: now, ok: !errors.length, errors: errors.slice(0, 3) }), { expirationTtl: 2 * 86400 });
-    calls++;
-    if (!errors.length) { await env.TRADES.put("health:track:ok", String(now), { expirationTtl: 2 * 86400 }); calls++; }
-  }
+  calls += await updateTrackingHealth(env, errors, now);
   return { open: done, errors: errors.slice(0, 5), calls };
 }
 
 // Self-check (cron): warns on Telegram if tracking has been failing for 45+ min or alerts sit undelivered. One warning per 3 hours.
 export async function watchdog(env, notify, now = Date.now()) {
   const lastOk = +(await env.TRADES.get("health:track:ok")) || 0, h = await env.TRADES.get("health:track", "json");
+  const spyderHealth = await env.TRADES.get("health:spyder", "json");
   const open = await loadOpen(env), stuck = open.filter(([, t]) => t.pending?.length).length;
   const issues = [];
   if (open.length && lastOk && now - lastOk > 45 * 60e3) issues.push(`Trade tracking has not succeeded for ${Math.round((now - lastOk) / 60e3)} min. Last errors: ${(h?.errors || []).join(" | ").slice(0, 300) || "n/a"}`);
-  if (stuck) issues.push(`${stuck} trade(s) have TP/SL alerts that failed to send (retrying every 15 min).`);
+  if (stuck) issues.push(`${stuck} trade(s) have TP/SL alerts that failed to send and are awaiting retry.`);
+  if (spyderHealth?.since && now - spyderHealth.since >= 15 * 60e3) issues.push(`Spyder tracking has an unresolved error for ${Math.round((now - spyderHealth.since) / 60e3)} min: ${(spyderHealth.errors || []).join(" | ").slice(0, 300) || "unknown error"}`);
   if (!issues.length || (await env.TRADES.get("health:warned"))) return { issues };
   await env.TRADES.put("health:warned", "1", { expirationTtl: 3 * 3600 });
   await notify("⚠️ <b>Radar health warning</b>\n" + issues.map((x) => "• " + x.replace(/[&<>]/g, "")).join("\n"));

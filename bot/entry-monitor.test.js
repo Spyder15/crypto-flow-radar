@@ -121,7 +121,7 @@ test("does not activate a pending entry when its candle history has a gap", asyn
   globalThis.fetch = async () => ({ ok: true, async json() { return { retCode: 0, result: { list: [[String(now - 60_000), "100", "101", "99", "100"]] } }; } });
   try {
     const result = await monitorEntries(env, async () => assert.fail("must not notify"), now);
-    assert.match(result.errors[0], /incomplete or invalid/);
+    assert.match(result.errors[0], /incomplete one-minute/);
     assert.equal(values.has(key), true);
   } finally { globalThis.fetch = oldFetch; }
 });

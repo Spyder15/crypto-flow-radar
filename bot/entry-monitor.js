@@ -77,6 +77,7 @@ export async function monitorEntries(env, notify, now = Date.now(), maxChecks = 
       try {
         result.calls++;
         const page = await closedCandles1m(entry.sym, next, now);
+        if (page.gap) { result.errors.push(page.gap); failed = true; break; }
         candles.push(...page.candles);
         complete = page.complete;
         if (!complete) next = page.candles[page.candles.length - 1].t + MINUTE;
