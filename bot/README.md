@@ -2,7 +2,7 @@
 
 Cloudflare Worker (5 crons, UTC) that scans the top 125 Bybit USDT perps on the 1H, 4H and 1D timeframes in the first minutes after each candle closes. It posts signals from the latest closed candle to Telegram with a chart (entry, SL, TP1-3, EMAs) and the reasons for the trade.
 
-Strategies: FVG entry fills on 1H, 4H and 1D, plus EMA 50/200 retest and Fibonacci retrace on 4H. A signal is posted only if it passes at least `MIN_CONF` (default 6) of the same 8 confirmations as the website Signals tab: Trend 5/5 (incl. open interest), EMA stack, ADX>=20, Vol>=1x, Funding ok, FVG entry, VWAP flip, Value area reclaim. The message lists every check with a tick or cross. EMA and Fibonacci candidates remain eligible until the next timeframe candle closes, but post only after a fresh entry touch passes the entry monitor's safety checks.
+Strategies: FVG entry fills on 1H, 4H and 1D, plus EMA 50/200 retest and Fibonacci retrace on 4H. A candidate is posted as “Wait for entry” only if it passes at least `MIN_CONF` (default 6) of the same 8 confirmations as the website Signals tab: Trend 5/5 (incl. open interest), EMA stack, ADX>=20, Vol>=1x, Funding ok, FVG entry, VWAP flip, Value area reclaim. The message lists every check with a tick or cross. Closed 1-minute candle validation is still required before an entry-touch reply and paper tracking; stale, invalidated, or ambiguous candidates are cancelled.
 
 ## Setup
 1. Telegram: create a bot with @BotFather, copy the token. Create a channel/group and add the bot as admin. Get the chat id (e.g. `@mychannel` or `-100...`).
@@ -11,7 +11,10 @@ Strategies: FVG entry fills on 1H, 4H and 1D, plus EMA 50/200 retest and Fibonac
    npx wrangler secret put TG_TOKEN
    npx wrangler secret put TG_CHAT
    npx wrangler secret put RUN_KEY   # optional, enables /__run?key=... for a manual test
+   npx wrangler secret put BYBIT_DEMO_API_KEY
+   npx wrangler secret put BYBIT_DEMO_API_SECRET
    ```
+   Use keys created inside Bybit Demo Trading only. The order adapter is hard-wired to `api-demo.bybit.com`; it never sends orders to Bybit mainnet. Each confirmed entry is skipped unless the quote is within 0.05% of entry, TP1 still offers at least 0.8R, the risk-sized quantity meets exchange minimums, and fewer than three positions/orders are open. Demo order sizing targets up to `$100` entry-to-stop risk; fees and stop slippage can increase realized loss. Orders attach full-position SL and TP1. Telegram lifecycle tracking remains candle-based and is not an exchange-fill ledger. Keep the demo keys out of chat and source control.
 3. Deploy (Cloudflare git build does this on push). The scan crons `1-5 * * * *` (1H), `1-5 */4 * * *` (4H) and `1-5 0 * * *` (1D) pick the timeframe. 15M was dropped after the backtest (negative after fees); to bring it back add the cron `1-5,16-20,31-35,46-50 * * * *`.
 
 Notes: Check data access with `/__run`. The free Workers plan allows 50 subrequests per run, so `TOP` stays at 30.

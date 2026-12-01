@@ -3,7 +3,7 @@
 
 Crypto Flow Radar is a multi-app repository, not one single bot. It contains a Cloudflare-hosted crypto signal service and website, a separate meme-token analytics site, paper-trading bots, and a standalone Base USDC payment-monitoring prototype. These projects share a repository but have separate runtimes, data, and deployment paths.
 
-> **Risk note:** Signals and paper-bot results are informational, not financial advice. The signal bot does not place exchange orders. Backtests are historical simulations and do not guarantee future results. The settlement service detects incoming payments; it does not send refunds or payouts.
+> **Risk note:** Signals and paper-bot results are informational, not financial advice. The signal Worker can place optional orders only on Bybit Demo Trading; it has no mainnet order endpoint. Backtests are historical simulations and do not guarantee future results. The settlement service detects incoming payments; it does not send refunds or payouts.
 
 ## At a glance
 
@@ -72,14 +72,14 @@ The main Worker is `bot/worker.js`, configured by root `wrangler.jsonc`. It uses
 1. The 1H, 4H, and 1D scan crons run during minutes 1-5 after a candle close. Each minute is a batch; the configured batch size is 25 symbols, for up to 125 ranked symbols.
 2. `bot/data.js` fetches Bybit tickers/candles/open interest. Ticker and candle requests use the project's Bybit proxy first, then direct Bybit hosts; open interest uses direct hosts. The latest forming candle is excluded from signal analysis.
 3. `bot/signals.js` uses `smc-screener/lib.js` for shared market analysis and evaluates setups plus confirmations.
-4. Candidates enter the pending queue. `bot/entry-monitor.js` checks closed 1-minute candles and only activates a candidate after its entry is touched; stale, invalidated, or ambiguous candidates are cancelled.
+4. Candidates enter the pending queue and are posted as “Wait for entry” alerts. `bot/entry-monitor.js` checks closed 1-minute candles and only activates a candidate after its entry is touched; stale, invalidated, or ambiguous candidates are cancelled.
 5. Active paper-tracked signals are stored in KV. `bot/track.js` and `bot/spyder.js` check later price action, reply to the original Telegram alert on lifecycle events, and maintain statistics.
 6. `bot/chart.js` creates chart images through QuickChart. `bot/worker.js` sends the message/photo through Telegram Bot API.
 7. `smc-screener/live.js` reads the Worker’s `/api/trades` endpoint to display open and closed records.
 
-Typical confirmation checks include trend/open-interest score, EMA stack, ADX, volume, funding, FVG, VWAP, and value-area reclaim. Exact timeframe strategies and filters are in `bot/worker.js` and `bot/signals.js`; do not infer performance from a displayed signal. The scanner posts ideas and tracks hypothetical outcomes; it never places exchange orders.
+Typical confirmation checks include trend/open-interest score, EMA stack, ADX, volume, funding, FVG, VWAP, and value-area reclaim. Exact timeframe strategies and filters are in `bot/worker.js` and `bot/signals.js`; do not infer performance from a displayed signal. The scanner tracks candle-based outcomes; when enabled and configured, its separate Bybit Demo adapter may place a demo order after a confirmed entry.
 
-Main signals use FVG setups, with EMA retests and Fibonacci pullbacks also enabled on 4H. The default configuration requires 6 of 8 confirmations and caps main entries at 12 per UTC day. Candidates must pass the entry monitor's fresh-touch and safety checks before posting. Duplicate setups and symbols with an already-open main trade are filtered; `RISK_USD` only adds an estimated position-size line and does not place an order.
+Main signals use FVG setups, with EMA retests and Fibonacci pullbacks also enabled on 4H. The default configuration requires 6 of 8 confirmations and caps activated main entries at 12 per UTC day. Candidate alerts are posted while waiting; only a fresh, safe 1-minute entry touch activates candle-based tracking and any configured Bybit Demo order attempt. Duplicate setups and symbols with an already-open main trade are filtered; `RISK_USD` controls the demo order's maximum risk as well as the estimated size line.
 
 #### Tracking and reliability
 

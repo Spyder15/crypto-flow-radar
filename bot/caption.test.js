@@ -21,3 +21,18 @@ test("compact signal caption retains trade levels, confirmations and escaped rea
   assert.match(text, /Price &gt; EMA50/);
   assert.match(text, /No proven edge/);
 });
+
+test("pending signal caption shows observed price, zone and UTC expiry", () => {
+  const signal = {
+    sym: "NIGHTUSDT", side: "LONG", tf: "1h", kind: "BOS",
+    entry: 0.04893, sl: 0.04841, tps: [0.04945, 0.05023, 0.05152],
+    riskPct: 1.1, passed: 6, ck: {}, reasons: [],
+    pendingNotice: true, observedPrice: 0.04907,
+    zoneBot: 0.0489325, zoneTop: 0.04895697,
+    expiresAt: Date.parse("2026-11-23T12:00:00Z"),
+  };
+  const text = caption(signal);
+  assert.match(text, /Wait for entry/);
+  assert.match(text, /Observed <code>0\.04907<\/code>/);
+  assert.match(text, /Zone <code>0\.04893–0\.04896<\/code> · valid until 12:00 UTC/);
+});

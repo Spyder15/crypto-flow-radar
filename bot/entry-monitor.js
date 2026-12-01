@@ -34,7 +34,7 @@ export function resolveEntry(s, candles, now = Date.now()) {
   return { state: "waiting" };
 }
 
-export async function queueEntry(env, candidate) {
+export async function queueEntry(env, candidate, notifyPending) {
   if (!isTelegramTrade(candidate)) return false;
   const idx = indexKey(candidate.tf);
   const keys = (await env.TRADES.get(idx, "json")) || [];
@@ -44,8 +44,23 @@ export async function queueEntry(env, candidate) {
   const armedAt = Date.now();
   const watchFrom = (Math.floor(armedAt / MINUTE) + 1) * MINUTE;
   const ttl = Math.max(60, Math.ceil((candidate.expiresAt - armedAt) / 1000));
-  await env.TRADES.put(key, JSON.stringify({ ...candidate, key, armedAt, watchFrom }), { expirationTtl: ttl });
+  const entry = { ...candidate, key, armedAt, watchFrom };
+  await env.TRADES.put(key, JSON.stringify(entry), { expirationTtl: ttl });
   await env.TRADES.put(idx, JSON.stringify([...keys, key]));
+  if (notifyPending) {
+    let messageId;
+    try {
+      messageId = await notifyPending(entry);
+    } catch (error) {
+      await removeEntry(env, entry);
+      throw error;
+    }
+    try {
+      await env.TRADES.put(key, JSON.stringify({ ...entry, pendingMessageId: messageId }), { expirationTtl: ttl });
+    } catch (error) {
+      console.error("Pending signal sent but its reply link could not be saved", error instanceof Error ? error.message : String(error));
+    }
+  }
   return true;
 }
 
@@ -97,12 +112,13 @@ export async function monitorEntries(env, notify, now = Date.now(), maxChecks = 
     const state = resolveEntry(entry, candles, now);
     if (state.state === "waiting") continue;
     if (state.state === "trigger") {
-      if (result.calls + 11 > maxCalls) break;
+      if (result.calls + 12 > maxCalls) break;
       try {
         const sent = await notify(entry, state.candle);
         if (sent) result.triggered.push(entry.sym);
         else result.cancelled.push(entry.sym);
-        result.calls += 8;
+        const extraCalls = Number.isFinite(sent?.extraCalls) ? Math.max(0, sent.extraCalls) : 0;
+        result.calls += 8 + extraCalls;
       } catch (e) { result.errors.push(`${entry.sym} notify: ${e.message}`); continue; }
     } else result.cancelled.push(`${entry.sym} (${state.reason})`);
     await removeEntry(env, entry); result.calls += 3;

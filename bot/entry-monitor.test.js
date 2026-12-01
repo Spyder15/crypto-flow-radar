@@ -85,6 +85,30 @@ test("queues a candidate once under its timeframe index", async () => {
   assert.equal(values.get("entry:index:1h").includes("BTCUSDT"), true);
 });
 
+test("saves the Telegram pending-message id for the later entry reply", async () => {
+  const values = new Map(), env = { TRADES: {
+    async get(key, type) {
+      const value = values.get(key);
+      return value == null ? null : type === "json" ? JSON.parse(value) : value;
+    },
+    async put(key, value) { values.set(key, value); },
+    async delete(key) { values.delete(key); },
+  } };
+  const candidate = {
+    tf: "1h", sym: "BTCUSDT", strategy: "main", signalT0: 1,
+    expiresAt: Date.now() + 60_000,
+  };
+  let notified = false;
+  assert.equal(await queueEntry(env, candidate, async (entry) => {
+    notified = true;
+    assert.equal(entry.sym, "BTCUSDT");
+    return 1234;
+  }), true);
+  assert.equal(notified, true);
+  const key = "p:entry:main:BTCUSDT:1h:1";
+  assert.equal(JSON.parse(values.get(key)).pendingMessageId, 1234);
+});
+
 test("removes expired queue keys from the correct timeframe index", async () => {
   const key = "p:entry:main:BTCUSDT:1h:1", values = new Map([
     ["entry:index:1h", JSON.stringify([key])],

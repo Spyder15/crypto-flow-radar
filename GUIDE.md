@@ -9,7 +9,7 @@ Ye guide naye developer ke liye hai. Isse repo samajh kar chalana, deploy karna 
 
 ## 1. Ye project kya karta hai
 
-- **Telegram bot**: Bybit ke top 125 USDT perpetual coins ko 1H, 4H aur 1D timeframe par scan karta hai. Signal ke liye `MIN_CONF` confirmations pass hone ke baad pehle entry queue hoti hai; price ko one-minute candle mein entry touch karna hota hai. Tab chart ke saath Entry, SL aur TP1/2/3 alert bhejta hai.
+- **Telegram bot**: Bybit ke top 125 USDT perpetual coins ko 1H, 4H aur 1D timeframe par scan karta hai. `MIN_CONF` confirmations pass hone par chart ke saath “Wait for entry” alert bhejta hai; closed one-minute candle entry touch confirm kare tab reply mein entry-touch update aur tracking shuru hoti hai. Stale, invalidated, ya ambiguous setups activate nahi hote.
 - **Trade tracking**: Bybit USDT markets ko closed one-minute candles se aur purane Hyperliquid trades ko unke original market se check karta hai; TP/SL events par Telegram update bhejta hai.
 - **Radar**: whale wallets (Hyperliquid), funding aur volume bursts se "trade ideas" banata hai.
 - **Website**: dashboard, live results, radar page (static site).

@@ -1,0 +1,14 @@
+{
+  "name": "crypto-flow-gold-demo",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "GOLD_MONITOR", "class_name": "GoldDemo" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GoldDemo"] }],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  }
+}

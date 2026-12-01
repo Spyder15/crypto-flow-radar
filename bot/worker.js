@@ -10,6 +10,7 @@ import { tickersWithCache, klines, openInterest, isTelegramTrade } from "./data.
 import { addOpenKey, openKeys } from "./open-index.js";
 import { entryExpiry, monitorEntries, queueEntry } from "./entry-monitor.js";
 import { marketReportSchedule } from "./market-schedule.js";
+export { BybitDemoExecution } from "./bybit-demo-executor.js";
 
 // Per-timeframe strategies, picked from the backtest (bot/README.md).
 const STRAT = { "1h": {}, "4h": { ema: true, fib: { minLeg: 4 } }, "1d": {} };
@@ -101,13 +102,13 @@ async function activatePendingEntry(env, candidate, candle) {
   for (const key of keys.filter((key) => key.startsWith(`o:${candidate.sym}:`))) {
     if (isTelegramTrade(await env.TRADES.get(key, "json"))) return false;
   }
-  const signal = { ...candidate, entryTouched: true };
+  const signal = { ...candidate, entryTouched: true, pendingNotice: false };
   let chart = null;
   try {
     const row = buildRow(candidate.sym, await klines(candidate.sym, candidate.tf), null);
     if (row) chart = await renderChart(row, signal);
   } catch (e) { console.log("chart failed", e.message); }
-  const msg = await send(env, signal, chart);
+  const msg = await tg(env, caption(signal, env), chart, candidate.pendingMessageId);
   const trade = {
     sym: signal.sym, side: signal.side, tf: signal.tf, kind: signal.kind, lvl: signal.lvl,
     entry: signal.entry, sl: signal.sl, tps: signal.tps, riskPct: signal.riskPct,
@@ -117,7 +118,27 @@ async function activatePendingEntry(env, candidate, candle) {
   await env.TRADES.put("d:" + day, String(count + 1), { expirationTtl: 2 * 86400 });
   await env.TRADES.put(key, JSON.stringify(trade), { expirationTtl: 33 * 86400 });
   await addOpenKey(env, "o:index", "o:", key);
-  return true;
+  let extraCalls = 0;
+  if (env.BYBIT_DEMO_EXECUTOR) {
+    extraCalls++;
+    const signalId = `${signal.sym}:${signal.tf}:${candidate.signalT0}:${signal.side}`;
+    let result;
+    try {
+      result = await env.BYBIT_DEMO_EXECUTOR
+        .getByName("bybit-demo-account")
+        .execute(signal, signalId);
+    } catch (error) {
+      result = {
+        state: "unknown",
+        reason: error instanceof Error ? error.message : "demo executor unavailable",
+      };
+    }
+    const detail = result.state === "placed"
+      ? `Order accepted; fill is not confirmed. Qty ${esc(result.qty)}, risk ≈ $${Number(result.riskUsd).toFixed(2)}. SL and TP1 attached.`
+      : result.reason || "No order placed";
+    await tg(env, `🧪 <b>Bybit DEMO · ${esc(result.state.replaceAll("_", " "))}</b>\n${esc(detail)}\n<i>Demo only. Telegram signal TP/SL tracking remains candle-based.</i>`, null, msg);
+  }
+  return { sent: true, extraCalls };
 }
 
 export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, test = false } = {}) {
@@ -168,12 +189,29 @@ export async function run(env, { force = false, batch = 0, minConf, tf: tfArg, t
         catch (e) { errors.push(s.sym + " send failed: " + e.message); }
         continue;
       }
-      if (calls + 6 > 48) { errors.push("subrequest budget reached"); break; }
+      if (calls + 9 > 48) { errors.push("subrequest budget reached"); break; }
       const expiresAt = entryExpiry(s, ms);
       const ttl = Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000) + 60);
-      if (await queueEntry(env, { ...s, strategy: "main", signalT0: t0, expiresAt })) {
+      const observedPrice = +k[k.length - 1][4];
+      let queued = false;
+      try {
+        queued = await queueEntry(env, {
+          ...s, strategy: "main", signalT0: t0, expiresAt,
+        }, async () => {
+          calls += 2;
+          let chart = null;
+          try { chart = await renderChart(r, s); } catch (e) { console.log("chart failed", e.message); }
+          return tg(env, caption({
+            ...s, pendingNotice: true, observedPrice, expiresAt,
+          }, env), chart);
+        });
+      } catch (e) {
+        errors.push(`${s.sym} pending alert failed: ${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
+      if (queued) {
         await env.TRADES.put(seen, "1", { expirationTtl: ttl });
-        calls += 6;
+        calls += 7;
         sent.push(`${s.sym} ${s.side} ${s.kind} ${passed}/8 waiting for entry`);
       } else errors.push(`${s.sym} pending-entry queue full or expired`);
     }
@@ -206,6 +244,18 @@ export default {
       const m = new Date(e.scheduledTime).getUTCMinutes();
       const whaleAlertsEnabled = env.ENABLE_WHALE_ALERTS === "1";
       const report = marketReportSchedule(e.scheduledTime);
+      if (env.GOLD_DEMO && ["shadow", "demo"].includes(env.GOLD_DEMO_MODE) &&
+          (env.GOLD_DEMO_MODE === "shadow" || (env.TG_TOKEN && env.TG_CHAT))) {
+        ctx.waitUntil((async () => {
+          const response = await env.GOLD_DEMO.fetch("https://gold-demo.internal/", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify(env.GOLD_DEMO_MODE === "demo" ?
+              { mode: "demo", token: env.TG_TOKEN, chat: env.TG_CHAT } : { mode: "shadow" }),
+          });
+          if (!response.ok) throw new Error("gold monitor unavailable");
+          console.log("gold demo", JSON.stringify(await response.json()));
+        })().catch(() => console.error("gold demo monitor failed")));
+      }
       if (report && env.MARKET_REPORT && env.TG_TOKEN && env.TG_CHAT) {
         ctx.waitUntil((async () => {
           const response = await env.MARKET_REPORT.fetch("https://market-report.internal/", {
