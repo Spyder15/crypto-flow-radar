@@ -71,11 +71,22 @@ export function processBars(state, bars, quote, now, demo) {
     const next = advanceEngine(state.engine, bar);
     state.engine = next.state;
     state.last = bar.t;
-    if (demo && state.anchored && !state.paper && !state.blocked && next.candidate) {
+    if (demo && next.candidate) {
+      state.diagnostics ||= { candidates: 0, stale: 0, risk: 0, busy: 0, accepted: 0 };
+      state.diagnostics.candidates++;
+      if (!state.anchored || state.paper || state.blocked) {
+        state.diagnostics.busy++;
+        continue;
+      }
       const entry = paperEntry(next.candidate, quote, now);
       if (entry) {
+        state.diagnostics.accepted++;
         state.paper = newPaper(next.candidate, quote, entry);
         events.push({ type: "signal", text: signalText(state.paper) });
+      } else if (now < next.candidate.entryTime || now - next.candidate.entryTime > 15_000) {
+        state.diagnostics.stale++;
+      } else {
+        state.diagnostics.risk++;
       }
     }
   }

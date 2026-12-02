@@ -41,7 +41,19 @@ test("fresh demo setup is persisted once and labels the price source", () => {
   assert.match(events[0].text, /DEMO ONLY/);
   assert.match(events[0].text, /biquote/);
   assert.equal(state.paper.notified, false);
+  assert.deepEqual(state.diagnostics, { candidates: 1, stale: 0, risk: 0, busy: 0, accepted: 1 });
   assert.deepEqual(processBars(state, bars, { bid: 90, ask: 90.02 }, now, true), []);
+});
+
+test("records why eligible setups are skipped without sending a stale or unsafe signal", () => {
+  const bars = sequence(true);
+  const stale = newMonitor();
+  const fresh = newMonitor();
+  const now = bars.at(-1).t + minute;
+  assert.deepEqual(processBars(stale, bars, { bid: 90, ask: 90.02 }, now + 16_000, true), []);
+  assert.deepEqual(stale.diagnostics, { candidates: 1, stale: 1, risk: 0, busy: 0, accepted: 0 });
+  assert.deepEqual(processBars(fresh, bars, { bid: 200, ask: 200.02 }, now, true), []);
+  assert.deepEqual(fresh.diagnostics, { candidates: 1, stale: 0, risk: 1, busy: 0, accepted: 0 });
 });
 
 test("paper stop wins ambiguous candle and timeout uses open", () => {

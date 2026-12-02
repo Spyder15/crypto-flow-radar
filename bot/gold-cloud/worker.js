@@ -71,7 +71,8 @@ export class GoldDemo extends DurableObject {
       }
     }
     return { ok: true, mode: input.mode, last: state.last, anchored: state.anchored,
-      emaBars: state.engine.emaCount, paper: !!state.paper, blocked: state.blocked, sent, unconfirmed };
+      emaBars: state.engine.emaCount, paper: !!state.paper, blocked: state.blocked,
+      candleDelayMs: now - (bars.at(-1).t + 60_000), diagnostics: state.diagnostics || null, sent, unconfirmed };
   }
 }
 
