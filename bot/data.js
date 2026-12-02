@@ -6,6 +6,7 @@ const OI_IV = { "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1d" };
 const TF_MS = { "15m": 15 * 60e3, "1h": 60 * 60e3, "4h": 4 * 60 * 60e3, "1d": 24 * 60 * 60e3 };
 const TICKER_CACHE_KEY = "market:tickers:v1";
 const TICKER_CACHE_MAX_AGE_MS = 60 * 60e3;
+const TICKER_CACHE_REFRESH_MS = 15 * 60e3;
 const TICKER_CACHE_TTL_SECONDS = 2 * 60 * 60;
 
 export const isBybitSymbol = (symbol) => /USDT$/i.test(symbol);
@@ -89,9 +90,13 @@ export async function tickersWithCache(kv, now = Date.now()) {
     const fresh = await tickers();
     if (kv && fresh.length > 0) {
       try {
-        await kv.put(TICKER_CACHE_KEY, JSON.stringify({ fetchedAt: now, tickers: fresh }), { expirationTtl: TICKER_CACHE_TTL_SECONDS });
+        const cached = await kv.get(TICKER_CACHE_KEY, "json");
+        const age = validTickerSnapshot(cached) ? now - cached.fetchedAt : Infinity;
+        if (age < 0 || age >= TICKER_CACHE_REFRESH_MS) {
+          await kv.put(TICKER_CACHE_KEY, JSON.stringify({ fetchedAt: now, tickers: fresh }), { expirationTtl: TICKER_CACHE_TTL_SECONDS });
+        }
       } catch (error) {
-        console.error("Bybit ticker cache write failed", error instanceof Error ? error.message : String(error));
+        console.error("Bybit ticker cache refresh failed", error instanceof Error ? error.message : String(error));
       }
     }
     return fresh;

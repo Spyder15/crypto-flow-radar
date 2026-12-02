@@ -137,6 +137,7 @@ test("caches a fresh Bybit ticker snapshot", async () => {
   });
   try {
     const result = await tickersWithCache({
+      async get() { return null; },
       async put(key, value, options) { stored = { key, value, options }; },
     }, now);
     assert.deepEqual(result, [{ symbol: "BTCUSDT", vol: 123, fund: 0.1 }]);
@@ -146,6 +147,47 @@ test("caches a fresh Bybit ticker snapshot", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("refreshes the cache only when needed while always returning live ticker data", async () => {
+  const originalFetch = globalThis.fetch;
+  const now = 1_800_000_000_000;
+  const old = [{ symbol: "BTCUSDT", vol: 1, fund: 0 }];
+  const fresh = [{ symbol: "BTCUSDT", vol: 123, fund: 0.1 }];
+  let age = 14 * 60e3, writes = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    async json() { return { retCode: 0, result: { list: [{ symbol: "BTCUSDT", turnover24h: "123", fundingRate: "0.001" }] } }; },
+  });
+  const kv = {
+    async get() { return { fetchedAt: now - age, tickers: old }; },
+    async put() { writes++; },
+  };
+  try {
+    assert.deepEqual(await tickersWithCache(kv, now), fresh);
+    assert.equal(writes, 0);
+    age = 15 * 60e3;
+    assert.deepEqual(await tickersWithCache(kv, now), fresh);
+    assert.equal(writes, 1);
+    age = -1;
+    await tickersWithCache(kv, now);
+    assert.equal(writes, 2);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a cache read failure does not interrupt fresh data or consume a write", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    async json() { return { retCode: 0, result: { list: [{ symbol: "BTCUSDT", turnover24h: "123", fundingRate: "0.001" }] } }; },
+  });
+  try {
+    const result = await tickersWithCache({
+      async get() { throw new Error("unavailable"); },
+      async put() { assert.fail("must not write when cache age is unknown"); },
+    });
+    assert.equal(result[0].vol, 123);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test("uses a cached ticker snapshot after a transient Bybit failure for at most one hour", async () => {
