@@ -1,6 +1,12 @@
 const M1 = 60_000;
 const M5 = 5 * M1;
 
+export function pollDelay(now) {
+  const phase = now % M1;
+  if (phase >= 55_000) return M1 - phase + 3_000;
+  return phase < 3_000 ? 3_000 - phase : 0;
+}
+
 export function newEngine() {
   return {
     previous: null, recent: [], pivotHigh: null, pivotLow: null,

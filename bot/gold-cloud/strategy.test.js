@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { advanceEngine, newEngine, paperEntry, parseCandles, parseQuote } from "./strategy.js";
+import { advanceEngine, newEngine, paperEntry, parseCandles, parseQuote, pollDelay } from "./strategy.js";
 
 const start = Date.UTC(2026, 0, 1);
 const minute = 60_000;
+
+test("polls just after the minute close rather than almost one minute late", () => {
+  assert.equal(pollDelay(start + 59_000), 4_000);
+  assert.equal(pollDelay(start + 55_000), 8_000);
+  assert.equal(pollDelay(start + 1_000), 2_000);
+  assert.equal(pollDelay(start + 3_000), 0);
+  assert.equal(pollDelay(start + 30_000), 0);
+});
 
 function sequence() {
   const bars = [];

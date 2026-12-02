@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { newMonitor, processBars, warmupMonitor } from "./monitor.js";
-import { parseCandles, parseQuote } from "./strategy.js";
+import { parseCandles, parseQuote, pollDelay } from "./strategy.js";
 import { boundedJson } from "./json-body.js";
 import { confirmDelivery } from "./delivery.js";
 
@@ -41,6 +41,8 @@ export class GoldDemo extends DurableObject {
     if (!["shadow", "demo"].includes(input?.mode) ||
         (input.mode === "demo" && (!input.token || !input.chat))) throw new Error("invalid mode");
     const state = await this.ctx.storage.get("monitor") || newMonitor();
+    const delay = pollDelay(Date.now());
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     const [candlePayload, quotePayload, historyPayload] = await Promise.all([
       getJson("https://biquote.io/api/XAUUSD/ohlc?interval=1m&limit=300"),
       getJson("https://biquote.io/api/XAUUSD?allowStale=false"),
