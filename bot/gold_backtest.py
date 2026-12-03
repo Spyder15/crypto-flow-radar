@@ -253,7 +253,32 @@ def advance_trade(trade, bar, point, slippage):
     return "targets" if trade["filled"] == 5 else None
 
 
-def backtest(bars, point=0.01, slippage=0.05, strategy="ema", timeframe="M5", stop_model="sweep", trend_filter="none"):
+def advance_single_target_trade(trade, bar, point, slippage):
+    """Approximate a single 1.5R exit, resolving ambiguous candles stop-first."""
+    long = trade["side"] == "LONG"
+    spread = bar.spread * point
+    opened = bar.open if long else bar.open + spread
+    adverse = bar.low if long else bar.high + spread
+    favorable = bar.high if long else bar.low + spread
+    stop = trade["stop"]
+    target = trade["entry"] + (1 if long else -1) * 1.5 * trade["risk"]
+    if (long and opened <= stop) or (not long and opened >= stop):
+        exit_at(trade, opened, 1, slippage)
+        return "stop"
+    if bar.time - trade["opened"] >= MAX_HOLD:
+        exit_at(trade, opened, 1, slippage)
+        return "timeout"
+    if (long and adverse <= stop) or (not long and adverse >= stop):
+        exit_at(trade, stop, 1, slippage)
+        return "stop"
+    if (long and favorable >= target) or (not long and favorable <= target):
+        exit_at(trade, target, 1, slippage)
+        return "target"
+    return None
+
+
+def backtest(bars, point=0.01, slippage=0.05, strategy="ema", timeframe="M5", stop_model="sweep", trend_filter="none",
+             exit_model="partial", session_start=None, session_end=None):
     if point <= 0 or slippage < 0:
         raise ValueError("Point must be positive and slippage non-negative")
     if timeframe not in ("M1", "M5"):
@@ -262,6 +287,12 @@ def backtest(bars, point=0.01, slippage=0.05, strategy="ema", timeframe="M5", st
         raise ValueError("Unknown trend filter")
     if trend_filter != "none" and (strategy != "price-action" or timeframe != "M1"):
         raise ValueError("M5 EMA filter requires M1 price-action strategy")
+    if exit_model not in ("partial", "single-1.5r"):
+        raise ValueError("Unknown exit model")
+    if ((session_start is None) != (session_end is None)
+            or (session_start is not None and
+                (not 0 <= session_start < session_end <= 24))):
+        raise ValueError("Session must be a non-overnight interval in broker hours")
     if strategy == "ema":
         if timeframe != "M5" or stop_model != "sweep":
             raise ValueError("EMA strategy only supports M5 and its default stop")
@@ -277,12 +308,16 @@ def backtest(bars, point=0.01, slippage=0.05, strategy="ema", timeframe="M5", st
     finished = []
     skipped = 0
     for bar in bars:
-        if trade is None and bar.time in setups:
+        in_session = (session_start is None
+                      or session_start <= bar.time.hour < session_end)
+        if trade is None and in_session and bar.time in setups:
             trade = open_trade(setups[bar.time], bar, point, slippage)
             if trade is None:
                 skipped += 1
         if trade is not None:
-            outcome = advance_trade(trade, bar, point, slippage)
+            outcome = (advance_trade(trade, bar, point, slippage)
+                       if exit_model == "partial"
+                       else advance_single_target_trade(trade, bar, point, slippage))
             if outcome:
                 finished.append({**trade, "closed": bar.time + MINUTE, "outcome": outcome})
                 trade = None
@@ -306,9 +341,8 @@ def summarize(trades):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog=("Experimental: EMA trend retest, or price-action confirmed pivot sweep, displacement and later FVG retest. "
-                "Both use 20% exits at each 1R-5R, stop at entry after TP1, maximum hold 12 hours. "
-                "One position at a time; gaps reset indicator warm-up."),
+        epilog=("Experimental single-position backtest, without hedging, position sizing, "
+                "account risk limits, commission or swap. Gaps reset indicator warm-up."),
     )
     parser.add_argument("csv", type=Path)
     parser.add_argument("--point", type=float, default=0.01, help="Broker price increment per spread point")
@@ -317,23 +351,36 @@ def main():
     parser.add_argument("--timeframe", choices=("M1", "M5"), default="M5", help="Price-action timeframe (EMA supports M5 only)")
     parser.add_argument("--stop-model", choices=("sweep", "retest"), default="sweep", help="Price-action stop beyond sweep or retest candle")
     parser.add_argument("--trend-filter", choices=("none", "m5-ema9-21"), default="none", help="M1 price-action trend filter")
+    parser.add_argument("--exit-model", choices=("partial", "single-1.5r"), default="partial",
+                        help="Five partial targets or one unhedged 1.5R target")
+    parser.add_argument("--session-start", type=int, help="Entry session start, broker hour")
+    parser.add_argument("--session-end", type=int, help="Entry session end, exclusive broker hour")
     args = parser.parse_args()
     if args.strategy == "ema" and (args.timeframe != "M5" or args.stop_model != "sweep"):
         parser.error("EMA strategy only supports M5 and its default stop")
     if args.trend_filter != "none" and (args.strategy != "price-action" or args.timeframe != "M1"):
         parser.error("M5 EMA filter requires M1 price-action strategy")
     bars = load_bars(args.csv)
-    trades, active, skipped = backtest(bars, args.point, args.slippage, args.strategy, args.timeframe, args.stop_model, args.trend_filter)
+    if ((args.session_start is None) != (args.session_end is None)
+            or (args.session_start is not None
+                and not 0 <= args.session_start < args.session_end <= 24)):
+        parser.error("Provide valid non-overnight session start and end hours")
+    trades, active, skipped = backtest(bars, args.point, args.slippage, args.strategy, args.timeframe, args.stop_model, args.trend_filter,
+                                      args.exit_model, args.session_start, args.session_end)
     split = bars[0].time + (bars[-1].time - bars[0].time) * 0.7
     train = [t for t in trades if t["opened"] < split and t["closed"] <= split]
     later = [t for t in trades if t["opened"] >= split]
     crossing = len(trades) - len(train) - len(later)
     stop_label = args.stop_model if args.strategy == "price-action" else "EMA"
     print(f"Strategy: {args.strategy}; timeframe: {args.timeframe}; stop model: {stop_label}; trend filter: {args.trend_filter}; broker-time data: {bars[0].time} to {bars[-1].time}; M1 bars: {len(bars)}")
+    print(f"Exit: {args.exit_model}; entry session: {args.session_start}-{args.session_end} broker time" if args.session_start is not None
+          else f"Exit: {args.exit_model}; entry session: unrestricted")
+    print("No hedging, lot progression, account risk limits, trailing, commission or swap are modeled.")
     print(f"Later segment starts: {split}; crossing trades excluded from split: {crossing}")
     print(f"Assumptions: point={args.point}, adverse slippage={args.slippage} USD/oz per execution; commissions not included")
     print("Earlier segment:", summarize(train))
     print("Later segment (exploratory, not an independent holdout):", summarize(later))
+    print("Full period:", summarize(trades))
     print(f"Skipped entries: {skipped}; open at end: {bool(active)}")
     print("M1 bid bars and per-bar spread cannot reconstruct tick ordering or variable intrabar spreads.")
 

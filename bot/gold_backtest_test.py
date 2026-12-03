@@ -3,8 +3,9 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
-from gold_backtest import Bar, advance_trade, aggregate_m5, candidates, confirmed_pivots, filter_m1_by_m5_ema, load_bars, open_trade, price_action_setups
+from gold_backtest import Bar, advance_trade, advance_single_target_trade, aggregate_m5, backtest, candidates, confirmed_pivots, filter_m1_by_m5_ema, load_bars, open_trade, price_action_setups
 
 
 START = datetime(2026, 8, 20)
@@ -159,6 +160,44 @@ class GoldBacktestTests(unittest.TestCase):
         bar = Bar(START + timedelta(hours=12), 100.5, 101, 98, 99, 0)
         self.assertEqual(advance_trade(trade, bar, 0.01, 0), "timeout")
         self.assertAlmostEqual(trade["realized"], 0.5)
+
+    def test_single_target_stop_takes_priority_over_target(self):
+        trade = open_trade(("LONG", 99, 1), Bar(START, 100, 100, 100, 100, 0), 0.01, 0)
+        bar = Bar(START + timedelta(minutes=1), 100, 102, 98, 101, 0)
+        self.assertEqual(advance_single_target_trade(trade, bar, 0.01, 0), "stop")
+        self.assertAlmostEqual(trade["realized"], -1)
+
+    def test_single_target_short_includes_spread(self):
+        trade = open_trade(("SHORT", 102, 2), Bar(START, 100, 100, 100, 100, 0), 0.01, 0)
+        bar = Bar(START + timedelta(minutes=1), 100, 100, 96, 97, 20)
+        self.assertEqual(advance_single_target_trade(trade, bar, 0.01, 0), "target")
+        self.assertAlmostEqual(trade["realized"], 1.5)
+
+    def test_session_restricts_entry_hours(self):
+        times = [START + timedelta(hours=h, minutes=m)
+                 for h, m in [(6, 59), (7, 0), (21, 59), (22, 0)]]
+        bars = [Bar(t, 100, 102, 100, 101, 0) for t in times]
+        setups = {t: ("LONG", 99, 1) for t in times}
+        with patch("gold_backtest.price_action_setups", return_value=setups):
+            trades, active, skipped = backtest(
+                bars, slippage=0, strategy="price-action", timeframe="M1",
+                exit_model="single-1.5r", session_start=7, session_end=22)
+        self.assertEqual([trade["opened"] for trade in trades], times[1:3])
+        self.assertIsNone(active)
+        self.assertEqual(skipped, 0)
+
+    def test_open_trade_can_exit_after_session_end(self):
+        start = START + timedelta(hours=21, minutes=59)
+        bars = [Bar(start, 100, 100.5, 100, 100.2, 0),
+                Bar(start + timedelta(minutes=1), 100.2, 102, 100, 101, 0)]
+        with patch("gold_backtest.price_action_setups",
+                   return_value={start: ("LONG", 99, 1)}):
+            trades, active, _ = backtest(
+                bars, slippage=0, strategy="price-action", timeframe="M1",
+                exit_model="single-1.5r", session_start=7, session_end=22)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["outcome"], "target")
+        self.assertIsNone(active)
 
 
 if __name__ == "__main__":
