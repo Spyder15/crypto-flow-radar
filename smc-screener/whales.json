@@ -1,155 +1,155 @@
 {
- "updated": "2026-12-02T03:09:58.207Z",
+ "updated": "2026-12-03T03:10:16.809Z",
  "wallets": [
   {
    "a": "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00",
    "name": null,
-   "month": 25265216,
-   "all": 234439667
+   "month": 22511573,
+   "all": 234731300
   },
   {
    "a": "0x7fdafde5cfb5465924316eced2d3715494c517d1",
    "name": "BobbyBigSize",
-   "month": 28322099,
-   "all": 183968151
+   "month": 25452138,
+   "all": 185093053
   },
   {
-   "a": "0x77375a8c9d13bf79afb2a87f1b0ac1dfd5f5bf66",
+   "a": "0x45d26f28196d226497130c4bac709d808fed4029",
    "name": null,
-   "month": 8746064,
-   "all": 60589255
+   "month": 35419152,
+   "all": 102220704
   },
   {
    "a": "0x856c35038594767646266bc7fd68dc26480e910d",
    "name": null,
-   "month": 6545613,
-   "all": 50636871
+   "month": 6732931,
+   "all": 50685967
+  },
+  {
+   "a": "0xfc667adba8d4837586078f4fdcdc29804337ca06",
+   "name": null,
+   "month": 6511726,
+   "all": 48877809
   },
   {
    "a": "0x010461c14e146ac35fe42271bdc1134ee31c703a",
    "name": null,
-   "month": 117710,
-   "all": 46155655
+   "month": 159572,
+   "all": 46171109
   },
   {
    "a": "0xdf954bbe619273a56e0cfa90dad8382195dc7d72",
    "name": null,
-   "month": 32973991,
-   "all": 34675539
+   "month": 30652108,
+   "all": 34619256
   },
   {
    "a": "0xd4c1f7e8d876c4749228d515473d36f919583d1d",
    "name": null,
-   "month": 6232896,
-   "all": 30378365
+   "month": 5268259,
+   "all": 30549617
+  },
+  {
+   "a": "0x6859da14835424957a1e6b397d8026b1d9ff7e1e",
+   "name": null,
+   "month": 5514706,
+   "all": 30435784
   },
   {
    "a": "0x218a65e21eddeece7a9df38c6bbdd89f692b7da2",
    "name": null,
-   "month": 18036614,
-   "all": 26683239
+   "month": 17253294,
+   "all": 27081383
   },
   {
    "a": "0xc926ddba8b7617dbc65712f20cf8e1b58b8598d3",
    "name": null,
-   "month": 4399992,
-   "all": 26391173
-  },
-  {
-   "a": "0xaf0fdd39e5d92499b0ed9f68693da99c0ec1e92e",
-   "name": null,
-   "month": 101025,
-   "all": 25918132
+   "month": 4351844,
+   "all": 25941766
   },
   {
    "a": "0xe86b057f5eb764c9738d6b0d38170befd0723664",
    "name": null,
-   "month": 1666746,
-   "all": 25806580
+   "month": 1519898,
+   "all": 25852392
+  },
+  {
+   "a": "0xfe7ce058edc7cfcde9ef8262ba51f8d4796ab7ae",
+   "name": null,
+   "month": 13786485,
+   "all": 24296111
+  },
+  {
+   "a": "0xca4903c207a0df58bf37d4bc8bbc5210726f53c8",
+   "name": null,
+   "month": 15173186,
+   "all": 23814370
+  },
+  {
+   "a": "0x8cc94dc843e1ea7a19805e0cca43001123512b6a",
+   "name": null,
+   "month": 4051714,
+   "all": 23099244
+  },
+  {
+   "a": "0x3fc56e944aa7b1594c85861b2d46a07f82a2c0c1",
+   "name": null,
+   "month": 3034539,
+   "all": 22855394
   },
   {
    "a": "0x469e9a7f624b04c24f0e64edf8d8a277e6bf58a5",
    "name": null,
-   "month": 2399099,
-   "all": 19799887
+   "month": 2228451,
+   "all": 19665333
   },
   {
-   "a": "0x7a6d5fc57f6906f337c48fe2763c3a501304f79c",
+   "a": "0xbfc79c444c41a74516bf31237ebf586a231480b4",
    "name": null,
-   "month": 2286951,
-   "all": 18963400
+   "month": 4858131,
+   "all": 18361794
   },
   {
    "a": "0x31dea2516beee92135b96f464eeec3cf292a13f2",
    "name": null,
-   "month": 308575,
-   "all": 17014244
-  },
-  {
-   "a": "0xa2d1dd0f09239349354b662f75fbd81f3dbc824e",
-   "name": null,
-   "month": 1382,
-   "all": 16485488
+   "month": 345497,
+   "all": 17018666
   },
   {
    "a": "0x519c721de735f7c9e6146d167852e60d60496a47",
    "name": null,
-   "month": 1991775,
-   "all": 16222316
-  },
-  {
-   "a": "0xceec48581b3145a575508719f45da07dc57fa7ce",
-   "name": null,
-   "month": 4922791,
-   "all": 16168189
+   "month": 2467710,
+   "all": 16760072
   },
   {
    "a": "0x5f94a51948d2376ad34a6fadfa2544e651b74b96",
    "name": null,
-   "month": 917419,
-   "all": 16117769
+   "month": 1328496,
+   "all": 16222973
+  },
+  {
+   "a": "0xa2d1dd0f09239349354b662f75fbd81f3dbc824e",
+   "name": null,
+   "month": 1301,
+   "all": 15640440
+  },
+  {
+   "a": "0xb3e475368ed0fa0ad23c04de0423d48a0758806f",
+   "name": null,
+   "month": 762179,
+   "all": 14162099
+  },
+  {
+   "a": "0xbe19541903f64af97bcf8436f4d15bf3a56b8bd1",
+   "name": null,
+   "month": 3473010,
+   "all": 13967514
   },
   {
    "a": "0x2025137a136bea7446deba681cbfc7cf1970840e",
    "name": null,
-   "month": 96457,
-   "all": 13978079
-  },
-  {
-   "a": "0x94dac1facdc4afd2614c3119447187b4143bc449",
-   "name": "thank you efee",
-   "month": 56130,
-   "all": 13407717
-  },
-  {
-   "a": "0xfce053a5e461683454bf37ad66d20344c0e3f4c0",
-   "name": null,
-   "month": 2536471,
-   "all": 12530059
-  },
-  {
-   "a": "0x484bc1608211d0604bf70bae72792a56884562f8",
-   "name": null,
-   "month": 13207895,
-   "all": 12056338
-  },
-  {
-   "a": "0x71dfc07de32c2ebf1c4801f4b1c9e40b76d4a23d",
-   "name": "DOXXED",
-   "month": 650591,
-   "all": 11886644
-  },
-  {
-   "a": "0x523852be2db1a76a0e088ecbff32e849544054e5",
-   "name": "perpfumbler",
-   "month": 660514,
-   "all": 10997010
-  },
-  {
-   "a": "0xaea8e3bd369217cc6e3e6abddf0da318fba8e59b",
-   "name": null,
-   "month": 1531867,
-   "all": 9714593
+   "month": 8935,
+   "all": 13932304
   }
  ]
 }
