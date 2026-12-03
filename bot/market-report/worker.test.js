@@ -23,16 +23,15 @@ function instrument(symbol, overrides = {}) {
   return { symbol, status: "Trading", contractType: "LinearPerpetual", quoteCoin: "USDT", settleCoin: "USDT", symbolType: "", ...overrides };
 }
 
-test("schedules report batches and one retry after each 4H close", () => {
+test("schedules BTC and one retry after each 4H close", () => {
   assert.equal(marketReportSchedule(close + 5 * 60e3), null);
   assert.deepEqual(marketReportSchedule(close + 6 * 60e3), { close, batch: -1 });
-  assert.deepEqual(marketReportSchedule(close + 11 * 60e3), { close, batch: 4 });
+  assert.equal(marketReportSchedule(close + 11 * 60e3), null);
   assert.deepEqual(marketReportSchedule(close + 12 * 60e3), { close, batch: -1 });
-  assert.deepEqual(marketReportSchedule(close + 17 * 60e3), { close, batch: 4 });
+  assert.equal(marketReportSchedule(close + 17 * 60e3), null);
   assert.equal(marketReportSchedule(close + 18 * 60e3), null);
   assert.equal(marketReportSchedule(close + 60 * 60e3 + 6 * 60e3), null);
 });
-
 test("selects top Bybit altcoin turnover and includes requested available coins once", () => {
   const rows = Array.from({ length: 25 }, (_, i) => ({ symbol: `COIN${i}USDT`, vol: 1000 - i }));
   rows.push(...["ETH", "SOL", "BNB", "SUI"].map((s) => ({ symbol: s + "USDT", vol: 10 })));
@@ -86,17 +85,14 @@ test("market cap reports a sourced, fresh snapshot and excludes BTC explicitly",
   assert.throws(() => marketCapCaption({ ...paprika, market_cap_usd: Infinity }, now, "CoinPaprika"), /stale/);
 });
 
-test("publishes BTC, market-cap and selected altcoin charts once per closed candle", async () => {
+test("publishes BTC only, even when old altcoin batches or manifests exist", async () => {
   const kv = fakeKv(), oldFetch = globalThis.fetch, sent = [];
   const rows = Array.from({ length: 20 }, (_, i) => ({ symbol: `COIN${i}USDT`, turnover24h: String(1000 - i), fundingRate: "" }));
   rows.push(...["ETH", "SOL", "BNB", "SUI"].map((s) => ({ symbol: s + "USDT", turnover24h: "10", fundingRate: "" })));
   globalThis.fetch = async (url, init) => {
     url = String(url);
-    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: rows.map((x) => instrument(x.symbol)), nextPageCursor: "" } }; } };
-    if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: rows } }; } };
     if (url.includes("/market/kline")) return { ok: true, async json() { return { retCode: 0, result: { list: candles().reverse() } }; } };
     if (url.includes("quickchart.io")) return { ok: true, async arrayBuffer() { return new ArrayBuffer(1); } };
-    if (url.includes("coingecko.com")) return { ok: true, async json() { return { data: { total_market_cap: { usd: 2e12 }, market_cap_percentage: { btc: 60 }, updated_at: Date.now() / 1000 } }; } };
     if (url.includes("api.telegram.org")) {
       sent.push(url.endsWith("/sendPhoto") ? init.body.get("caption") : JSON.parse(init.body).text);
       return { ok: true, async json() { return { ok: true, result: { message_id: sent.length } }; } };
@@ -105,15 +101,18 @@ test("publishes BTC, market-cap and selected altcoin charts once per closed cand
   };
   try {
     const env = { TRADES: kv }, credentials = { token: "test", chat: "test" };
-    assert.deepEqual((await runReport(env, credentials, close, -1)).sent, ["BTCUSDT", "global"]);
-    assert.equal((await runReport(env, credentials, close, 0)).sent.length, 5);
-    assert.equal(sent.length, 7);
+    await kv.put(`market-report:manifest:${close}`, JSON.stringify({ close, symbols: rows.map((row) => row.symbol) }));
+    assert.deepEqual((await runReport(env, credentials, close, -1)).sent, ["BTCUSDT"]);
+    for (let batch = 0; batch <= 4; batch++) {
+      assert.deepEqual(await runReport(env, credentials, close, batch), { sent: [], errors: [] });
+    }
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /#BTC · 4H MARKET UPDATE/);
     await runReport(env, credentials, close, -1);
     await runReport(env, credentials, close, 0);
-    assert.equal(sent.length, 7);
+    assert.equal(sent.length, 1);
   } finally { globalThis.fetch = oldFetch; }
 });
-
 test("retries failed reports without reposting successful ones or logging the token", async () => {
   const kv = fakeKv(), oldFetch = globalThis.fetch, oldError = console.error, logs = [];
   let photoAttempts = 0, messages = 0;
@@ -135,58 +134,10 @@ test("retries failed reports without reposting successful ones or logging the to
   };
   try {
     const env = { TRADES: kv }, credentials = { token: "example-secret", chat: "test" };
-    assert.deepEqual(await runReport(env, credentials, close, -1), { sent: ["global"], errors: ["BTCUSDT"] });
+    assert.deepEqual(await runReport(env, credentials, close, -1), { sent: [], errors: ["BTCUSDT"] });
     assert.deepEqual(await runReport(env, credentials, close, -1), { sent: ["BTCUSDT"], errors: [] });
-    assert.equal(messages, 2);
+    assert.equal(messages, 1);
     assert.ok(logs.some((entry) => entry.includes("[redacted]")));
     assert.ok(logs.every((entry) => !entry.includes(credentials.token)));
-  } finally { globalThis.fetch = oldFetch; console.error = oldError; }
-});
-
-test("falls back to fresh CoinPaprika data without duplicating successful snapshots", async () => {
-  const kv = fakeKv(), oldFetch = globalThis.fetch, messages = [];
-  globalThis.fetch = async (url, init) => {
-    url = String(url);
-    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: [], nextPageCursor: "" } }; } };
-    if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: [] } }; } };
-    if (url.includes("/market/kline")) return { ok: false, status: 503 };
-    if (url.includes("coingecko.com")) return { ok: false, status: 429 };
-    if (url.includes("coinpaprika.com")) return { ok: true, async json() { return { market_cap_usd: 2e12, bitcoin_dominance_percentage: 60, last_updated: Date.now() / 1000 }; } };
-    if (url.endsWith("/sendMessage")) {
-      messages.push(JSON.parse(init.body).text);
-      return { ok: true, async json() { return { ok: true }; } };
-    }
-    throw new Error("unexpected request");
-  };
-  const oldError = console.error;
-  console.error = () => {};
-  try {
-    const env = { TRADES: kv }, credentials = { token: "test", chat: "test" };
-    assert.deepEqual((await runReport(env, credentials, close, -1)).sent, ["global"]);
-    assert.match(messages[0], /Source: CoinPaprika/);
-    await runReport(env, credentials, close, -1);
-    assert.equal(messages.length, 1);
-  } finally { globalThis.fetch = oldFetch; console.error = oldError; }
-});
-
-test("skips the snapshot if both providers return stale data", async () => {
-  const kv = fakeKv(), oldFetch = globalThis.fetch, oldError = console.error;
-  let telegramCalls = 0;
-  globalThis.fetch = async (url) => {
-    url = String(url);
-    if (url.includes("/market/instruments-info")) return { ok: true, async json() { return { retCode: 0, result: { list: [], nextPageCursor: "" } }; } };
-    if (url.includes("/market/tickers")) return { ok: true, async json() { return { retCode: 0, result: { list: [] } }; } };
-    if (url.includes("/market/kline")) return { ok: false, status: 503 };
-    if (url.includes("coingecko.com")) return { ok: true, async json() { return { data: { total_market_cap: { usd: 2e12 }, market_cap_percentage: { btc: 60 }, updated_at: 1 } }; } };
-    if (url.includes("coinpaprika.com")) return { ok: true, async json() { return { market_cap_usd: 2e12, bitcoin_dominance_percentage: 60, last_updated: 1 }; } };
-    if (url.includes("api.telegram.org")) telegramCalls++;
-    throw new Error("unexpected request");
-  };
-  console.error = () => {};
-  try {
-    const result = await runReport({ TRADES: kv }, { token: "test", chat: "test" }, close, -1);
-    assert.ok(result.errors.includes("global"));
-    assert.equal(telegramCalls, 0);
-    assert.equal(await kv.get(`market-report:sent:${close}:global`), null);
   } finally { globalThis.fetch = oldFetch; console.error = oldError; }
 });

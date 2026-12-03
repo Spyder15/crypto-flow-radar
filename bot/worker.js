@@ -1,5 +1,4 @@
 import { track, watchdog, weekly, eventText, loadOpen, isLive } from "./track.js";
-import { radar } from "./radar.js";
 import { whaleWatch } from "./whalewatch.js";
 import { ideaTrack, ideaStats } from "./ideas.js";
 import { TF_MS, buildRow, findSignals, confirmations, trendScore } from "./signals.js";
@@ -277,7 +276,6 @@ export default {
       if (m % 5 === 0 && m % 15 !== 0 && whaleAlertsEnabled) ctx.waitUntil(whaleWatch(env, (text) => tg(env, text)).catch(() => {}));
       if (m % 15 === 7) ctx.waitUntil(watchdog(env, (text) => tg(env, text)).catch(() => {}));
       if (m % 15 === 10 && env.CRYPTO_EXTRAS !== "0") ctx.waitUntil(ideaTrack(env, (text) => tg(env, text)).catch(() => {}));
-      if (m === 5 && env.CRYPTO_EXTRAS !== "0") ctx.waitUntil(radar(env, (text) => tg(env, text)).catch(() => {}));
     }
     else if (e.cron === "30 18 * * *") { // 00:00 IST: daily summary, plus the weekly report when a new week starts in IST (Sunday 18:30 UTC)
       const sunday = new Date(e.scheduledTime).getUTCDay() === 0;
@@ -295,12 +293,10 @@ export default {
       try { return await handleTweetWebhook(req, env); }
       catch (e) { console.log("tweet webhook failed", e.message); return Response.json({ error: "Telegram send failed" }, { status: 502 }); }
     }
-    if (ok && u.pathname === "/__radar") return Response.json(await radar(env, (text) => tg(env, text)));
     if (ok && u.pathname === "/__sample") {
       const site = "https://crypto-flow-radar.live-scanner.workers.dev/radar.html", w = (a) => `<a href="https://hypurrscan.io/address/${a}">0x5b5d…c060</a>`;
       await tg(env, ["<b>🧪 SAMPLE (format preview)</b>", "", "<b>🐋 Whale wallet moves</b>", "", `🟢 ${w("0x5b5d51203a0f9079f8aeb098a6523a13f298c060")} opened <b>SHORT BTC</b> $181.24M · entry 76366`, `➕ ${w("0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00")} added to <b>SHORT ETH</b> $8.55M → $21.39M`, `🔄 ${w("0xb83de012dba672c76a7dbbbf3e459cb59d7d6e36")} flipped to <b>LONG SOL</b> $3.20M · entry 182.4`, `🔴 ${w("0x7fdafde5cfb5465924316eced2d3715494c517d1")} closed <b>LONG HYPE</b> ($5.10M)`, "", `<a href="${site}">Live radar</a> · <i>wallets can hedge elsewhere; not advice</i>`].join("\n"));
-      await tg(env, ["<b>🧪 SAMPLE (format preview)</b>", "", "<b>📡 Signal Radar</b>", "", "💸 <b>POWR</b> funding -0.928% — shorts crowded", "⚡ <b>BEAM</b> 3.1× normal hourly volume, price +7.61%", "🎯 <b>LONG BNB</b> (score 4) entry 714.63 · SL 710.25 · TP1 721.20 · TP2 727.77\n   <i>4.3× volume up · top wallets net long $9.0M</i>", "", `<a href="${site}">Open live radar</a> · <i>flags, not trade advice</i>`].join("\n"));
-      return Response.json({ sent: 2 });
+      return Response.json({ sent: 1 });
     }
     if (ok && u.pathname === "/__whales") return Response.json(await whaleWatch(env, (text) => tg(env, text)));
     if (ok && u.pathname === "/__spydersample") return Response.json(await spyderSample((text, reply, chart) => tg(env, text, chart, reply)));

@@ -1,12 +1,11 @@
 import Lib from "../../smc-screener/lib.js";
 import { fmt } from "../chart.js";
-import { klines, linearInstruments, tickers } from "../data.js";
+import { klines } from "../data.js";
 
 const FOUR_HOURS = 4 * 60 * 60e3;
 const PINNED = ["ETHUSDT", "SOLUSDT", "BNBUSDT", "SUIUSDT"];
 const EXCLUDED = /^(BTC|USDC|USDE|FDUSD|TUSD|DAI|XAU|XAG|XAUT|XPT|XPD|CL|BZ|COPPER|NATGAS|SOXL|SPY|MU|SKHYNIX|SNDK|KORU|SPCX|SOXS|CRCL|ORCL|TSLA|NVDA|AAPL|MSTR|COIN|HOOD)$/;
 const TTL = 2 * 86400;
-const manifestKey = (close) => `market-report:manifest:${close}`;
 const sentKey = (close, type) => `market-report:sent:${close}:${type}`;
 
 export function selectAltcoins(rows, instruments) {
@@ -111,16 +110,6 @@ async function sendPhoto(credentials, text, image) {
   if (!body.ok) throw new Error("Telegram photo rejected");
 }
 
-async function sendText(credentials, text) {
-  const response = await fetch(`https://api.telegram.org/bot${credentials.token}/sendMessage`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: credentials.chat, parse_mode: "HTML", text, disable_web_page_preview: true }),
-  });
-  if (!response.ok) throw new Error(`Telegram message HTTP ${response.status}`);
-  const body = await response.json();
-  if (!body.ok) throw new Error("Telegram message rejected");
-}
-
 async function publishCoin(env, credentials, symbol, close) {
   const key = sentKey(close, symbol);
   if (await env.TRADES.get(key)) return "already sent";
@@ -152,36 +141,6 @@ export function marketCapCaption(data, now = Date.now(), source = "CoinGecko") {
   ].join("\n");
 }
 
-async function publishMarketCap(env, credentials, close) {
-  const key = sentKey(close, "global");
-  if (await env.TRADES.get(key)) return "already sent";
-  let caption;
-  try {
-    const response = await fetch("https://api.coingecko.com/api/v3/global");
-    if (!response.ok) throw new Error("CoinGecko unavailable");
-    caption = marketCapCaption((await response.json()).data);
-  } catch {
-    const response = await fetch("https://api.coinpaprika.com/v1/global");
-    if (!response.ok) throw new Error(`CoinPaprika HTTP ${response.status}`);
-    caption = marketCapCaption(await response.json(), Date.now(), "CoinPaprika");
-  }
-  await sendText(credentials, caption);
-  await env.TRADES.put(key, "1", { expirationTtl: TTL });
-  return "sent";
-}
-
-async function makeManifest(env, close) {
-  const key = manifestKey(close);
-  const previous = await env.TRADES.get(key, "json");
-  if (previous) return previous;
-  const [rows, instruments] = await Promise.all([tickers(), linearInstruments()]);
-  const symbols = selectAltcoins(rows, instruments);
-  if (symbols.length < 20) throw new Error("Not enough Bybit altcoin tickers");
-  const manifest = { close, symbols };
-  await env.TRADES.put(key, JSON.stringify(manifest), { expirationTtl: TTL });
-  return manifest;
-}
-
 export async function runReport(env, credentials, close, batch) {
   const result = { sent: [], errors: [] };
   const run = async (label, fn) => {
@@ -192,15 +151,7 @@ export async function runReport(env, credentials, close, batch) {
     }
   };
   if (batch === -1) {
-    await run("manifest", async () => { await makeManifest(env, close); return "ready"; });
     await run("BTCUSDT", () => publishCoin(env, credentials, "BTCUSDT", close));
-    await run("global", () => publishMarketCap(env, credentials, close));
-  } else {
-    const manifest = await env.TRADES.get(manifestKey(close), "json");
-    if (!manifest || manifest.close !== close || !Array.isArray(manifest.symbols)) return { ...result, errors: ["manifest unavailable"] };
-    for (const symbol of manifest.symbols.slice(batch * 5, batch * 5 + 5)) {
-      await run(symbol, () => publishCoin(env, credentials, symbol, close));
-    }
   }
   return result;
 }
