@@ -1,155 +1,155 @@
 {
- "updated": "2026-12-10T03:09:22.910Z",
+ "updated": "2026-12-11T03:09:02.365Z",
  "wallets": [
   {
    "a": "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00",
    "name": null,
-   "month": 24902094,
-   "all": 243690159
+   "month": 27122062,
+   "all": 247087193
   },
   {
    "a": "0x7fdafde5cfb5465924316eced2d3715494c517d1",
    "name": "BobbyBigSize",
-   "month": 37998165,
-   "all": 203193703
+   "month": 38026891,
+   "all": 204668675
   },
   {
    "a": "0x45d26f28196d226497130c4bac709d808fed4029",
    "name": null,
-   "month": 38115560,
-   "all": 113254305
+   "month": 36301664,
+   "all": 115666444
   },
   {
    "a": "0xd47587702a91731dc1089b5db0932cf820151a91",
    "name": null,
-   "month": 10964210,
-   "all": 83532226
-  },
-  {
-   "a": "0x8af700ba841f30e0a3fcb0ee4c4a9d223e1efa05",
-   "name": null,
-   "month": 1107803,
-   "all": 74623955
+   "month": 10936839,
+   "all": 84558205
   },
   {
    "a": "0x8e096995c3e4a3f0bc5b3ea1cba94de2aa4d70c9",
    "name": "憨巴小龙",
-   "month": 5242126,
-   "all": 64823354
+   "month": 5681759,
+   "all": 65246170
   },
   {
    "a": "0x77375a8c9d13bf79afb2a87f1b0ac1dfd5f5bf66",
    "name": null,
-   "month": 7206445,
-   "all": 59556644
-  },
-  {
-   "a": "0x023a3d058020fb76cca98f01b3c48c8938a22355",
-   "name": "Auros",
-   "month": 378823,
-   "all": 58755852
+   "month": 5779055,
+   "all": 58340143
   },
   {
    "a": "0xfc667adba8d4837586078f4fdcdc29804337ca06",
    "name": null,
-   "month": 9302133,
-   "all": 56103634
+   "month": 10707423,
+   "all": 57497961
   },
   {
    "a": "0x856c35038594767646266bc7fd68dc26480e910d",
    "name": null,
-   "month": 9088618,
-   "all": 53171404
+   "month": 10223550,
+   "all": 53006912
   },
   {
    "a": "0xfc27136e42af1732ddc9ce2605ea9bff1b959d9d",
    "name": null,
-   "month": 27950622,
-   "all": 50218608
-  },
-  {
-   "a": "0xb695651daa495f59dd2725c6fe98322d8b51a92d",
-   "name": null,
-   "month": 27128142,
-   "all": 48086435
+   "month": 27067508,
+   "all": 51592874
   },
   {
    "a": "0xdf954bbe619273a56e0cfa90dad8382195dc7d72",
    "name": null,
-   "month": 37501544,
-   "all": 47060018
+   "month": 37131758,
+   "all": 50380620
   },
   {
-   "a": "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+   "a": "0xb695651daa495f59dd2725c6fe98322d8b51a92d",
    "name": null,
-   "month": 108321,
-   "all": 46206004
+   "month": 25820416,
+   "all": 50056191
   },
   {
    "a": "0x15a4f009bb324a3fb9e36137136b201e3fe0dfdb",
    "name": null,
-   "month": 20265203,
-   "all": 44895290
+   "month": 19074023,
+   "all": 46299405
+  },
+  {
+   "a": "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+   "name": null,
+   "month": 64440,
+   "all": 46201401
   },
   {
    "a": "0x418aa6bf98a2b2bc93779f810330d88cde488888",
    "name": null,
-   "month": 3830671,
-   "all": 41478222
+   "month": 3244893,
+   "all": 41600508
   },
   {
    "a": "0x218a65e21eddeece7a9df38c6bbdd89f692b7da2",
    "name": null,
-   "month": 24815823,
-   "all": 36612455
-  },
-  {
-   "a": "0xf517639a8872e756ac98d3c65507d2ebc25cc032",
-   "name": "NMTD -Thank you Jeff",
-   "month": 3714529,
-   "all": 34349176
-  },
-  {
-   "a": "0x6859da14835424957a1e6b397d8026b1d9ff7e1e",
-   "name": null,
-   "month": 8256917,
-   "all": 33882115
-  },
-  {
-   "a": "0xd4c1f7e8d876c4749228d515473d36f919583d1d",
-   "name": null,
-   "month": 4442019,
-   "all": 31469203
-  },
-  {
-   "a": "0xca4903c207a0df58bf37d4bc8bbc5210726f53c8",
-   "name": null,
-   "month": 19597705,
-   "all": 31144322
+   "month": 25073002,
+   "all": 38074695
   },
   {
    "a": "0xf5d81a135f756ca16544e53c20fc20643ec3ad53",
    "name": null,
-   "month": 13280309,
-   "all": 30083247
+   "month": 15284542,
+   "all": 37403113
   },
   {
-   "a": "0x99967871e6c4f9a5185abc57edede9e9540191f6",
+   "a": "0x6859da14835424957a1e6b397d8026b1d9ff7e1e",
    "name": null,
-   "month": 796868,
-   "all": 28962400
+   "month": 8413968,
+   "all": 34286336
   },
   {
-   "a": "0x156115e100141e9330620c253225cc5ee598a31a",
+   "a": "0xf517639a8872e756ac98d3c65507d2ebc25cc032",
+   "name": "NMTD -Thank you Jeff",
+   "month": 3710143,
+   "all": 33916959
+  },
+  {
+   "a": "0xca4903c207a0df58bf37d4bc8bbc5210726f53c8",
    "name": null,
-   "month": 719145,
-   "all": 28891584
+   "month": 19384023,
+   "all": 32734803
+  },
+  {
+   "a": "0xd4c1f7e8d876c4749228d515473d36f919583d1d",
+   "name": null,
+   "month": 4805117,
+   "all": 32091495
   },
   {
    "a": "0xfe7ce058edc7cfcde9ef8262ba51f8d4796ab7ae",
    "name": null,
-   "month": 10895563,
-   "all": 28721057
+   "month": 10902017,
+   "all": 30000901
+  },
+  {
+   "a": "0x99967871e6c4f9a5185abc57edede9e9540191f6",
+   "name": null,
+   "month": 1022357,
+   "all": 29078941
+  },
+  {
+   "a": "0xc926ddba8b7617dbc65712f20cf8e1b58b8598d3",
+   "name": null,
+   "month": 7175161,
+   "all": 28113055
+  },
+  {
+   "a": "0x156115e100141e9330620c253225cc5ee598a31a",
+   "name": null,
+   "month": 51117,
+   "all": 27025775
+  },
+  {
+   "a": "0xe86b057f5eb764c9738d6b0d38170befd0723664",
+   "name": null,
+   "month": 1504438,
+   "all": 26333605
   }
  ]
 }
