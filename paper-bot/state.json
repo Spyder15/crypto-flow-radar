@@ -3,8 +3,32 @@
  "peak": 100,
  "halted": false,
  "alerted": false,
- "open": [],
+ "open": [
+  {
+   "id": "TRUMPUSDT:1797264000000",
+   "sym": "TRUMPUSDT",
+   "side": "LONG",
+   "kind": "BOS",
+   "entry": 0.78,
+   "sl": 0.76075,
+   "tps": [
+    0.79925,
+    0.828125,
+    0.87625
+   ],
+   "passed": 6,
+   "t0": 1797264000000,
+   "cursor": 1797263999999,
+   "stage": 0,
+   "riskUsd": 1,
+   "notional": 40.519480519480545
+  }
+ ],
  "closed": [],
- "seen": {},
- "days": {}
+ "seen": {
+  "TRUMPUSDT:LONG:1797264000000": 1797264637438
+ },
+ "days": {
+  "2026-12-14": 1
+ }
 }
